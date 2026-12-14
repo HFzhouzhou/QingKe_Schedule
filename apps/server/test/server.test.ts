@@ -1,0 +1,151 @@
+import { describe, it, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import type { FastifyInstance } from 'fastify';
+import { buildServer } from '../src/app.js';
+
+describe('@qingke/server - Multi-Platform Cloud Sync API', () => {
+  let app: FastifyInstance;
+  let tokenA = '';
+  let scheduleAId = '';
+  let tokenB = '';
+
+  before(async () => {
+    const built = buildServer(':memory:');
+    app = built.app;
+    await app.ready();
+  });
+
+  after(async () => {
+    await app.close();
+  });
+
+  it('registers user, provisions starter schedule, and supports WeChat Mini Program login', async () => {
+    const regRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/register',
+      payload: { username: 'student_a', password: 'password123', nickname: '林清' },
+    });
+    assert.equal(regRes.statusCode, 200);
+    const regBody = regRes.json();
+    assert.ok(regBody.token);
+    assert.equal(regBody.schedules.length, 1);
+    tokenA = regBody.token;
+    scheduleAId = regBody.schedules[0].id;
+
+    // WeChat Mini Program login (User B)
+    const wxRes = await app.inject({
+      method: 'POST',
+      url: '/api/auth/wechat',
+      payload: { code: 'dev_wx_classmate_b', nickname: '同班同学B' },
+    });
+    assert.equal(wxRes.statusCode, 200);
+    const wxBody = wxRes.json();
+    assert.ok(wxBody.token);
+    tokenB = wxBody.token;
+  });
+
+  it('executes One-Click Academic Sync preview -> commit lossless merge -> sync history', async () => {
+    // 1. Dry-run preview
+    const previewRes = await app.inject({
+      method: 'POST',
+      url: '/api/sync/academic',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        scheduleId: scheduleAId,
+        mode: 'simulate-update',
+        commit: false,
+      },
+    });
+    assert.equal(previewRes.statusCode, 200);
+    const preview = previewRes.json();
+    assert.equal(preview.status, 'PREVIEW');
+    assert.equal(preview.diff.hasChanges, true);
+    assert.ok(preview.diff.modified.length >= 1);
+    assert.ok(preview.diff.added.length >= 1);
+    assert.equal(preview.diff.preservedManualCoursesCount, 1);
+
+    // 2. Commit lossless merge
+    const commitRes = await app.inject({
+      method: 'POST',
+      url: '/api/sync/academic',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        scheduleId: scheduleAId,
+        mode: 'simulate-update',
+        commit: true,
+      },
+    });
+    assert.equal(commitRes.statusCode, 200);
+    const committed = commitRes.json();
+    assert.equal(committed.status, 'COMMITTED');
+    // Verify manual course & custom note on MATH101 survived!
+    const math = committed.schedule.courses.find(
+      (c: { officialCode?: string }) => c.officialCode === 'MATH101'
+    );
+    assert.equal(math.sessions[0].room, '智算楼-B402');
+    assert.equal(math.customNote, '每周三交习题册，期中重点看定积分应用');
+    assert.ok(
+      committed.schedule.courses.some((c: { source: string }) => c.source === 'manual')
+    );
+
+    // 3. Check sync history recorded
+    const histRes = await app.inject({
+      method: 'GET',
+      url: `/api/sync/history?scheduleId=${scheduleAId}`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(histRes.statusCode, 200);
+    assert.equal(histRes.json().history.length, 1);
+  });
+
+  it('generates 6-digit class share code (stripping private notes) & imports into classmate account', async () => {
+    const shareRes = await app.inject({
+      method: 'POST',
+      url: '/api/share',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: { scheduleId: scheduleAId },
+    });
+    assert.equal(shareRes.statusCode, 200);
+    const { code } = shareRes.json();
+    assert.match(code, /^QK[A-Z0-9]{4}$/);
+
+    // Classmate B imports via share code on WeChat Mini Program
+    const impRes = await app.inject({
+      method: 'POST',
+      url: `/api/share/${code}/import`,
+      headers: { authorization: `Bearer ${tokenB}` },
+      payload: { customName: '同班共享课表' },
+    });
+    assert.equal(impRes.statusCode, 200);
+    const imported = impRes.json().schedule;
+    assert.equal(imported.name, '同班共享课表');
+    // Private notes from User A must NOT leak to Classmate B!
+    assert.ok(imported.courses.every((c: { customNote: string }) => c.customNote === ''));
+  });
+
+  it('exports valid .ics calendar, computes upcoming reminders, and serves nationwide schools', async () => {
+    const icsRes = await app.inject({
+      method: 'GET',
+      url: `/api/schedules/${scheduleAId}/calendar.ics`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(icsRes.statusCode, 200);
+    assert.ok(icsRes.body.includes('BEGIN:VCALENDAR'));
+    assert.ok(icsRes.body.includes('BEGIN:VALARM'));
+
+    const remRes = await app.inject({
+      method: 'GET',
+      url: `/api/schedules/${scheduleAId}/reminders?days=14`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(remRes.statusCode, 200);
+    assert.ok(Array.isArray(remRes.json().reminders));
+
+    const schRes = await app.inject({
+      method: 'GET',
+      url: '/api/schools?q=浙江',
+    });
+    assert.equal(schRes.statusCode, 200);
+    assert.ok(schRes.json().schools.length >= 2);
+  });
+});

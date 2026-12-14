@@ -1,0 +1,90 @@
+{
+  "pages": [
+    {
+      "path": "pages/index/index",
+      "style": {
+        "navigationStyle": "custom",
+        "navigationBarTitleText": "轻课表",
+        "enablePullDownRefresh": false
+      }
+    },
+    {
+      "path": "pages/import/index",
+      "style": {
+        "navigationBarTitleText": "全校教务与同步",
+        "navigationBarBackgroundColor": "#F7F9FC",
+        "navigationBarTextStyle": "black"
+      }
+    },
+    {
+      "path": "pages/tools/index",
+      "style": {
+        "navigationBarTitleText": "提醒与学习工具",
+        "navigationBarBackgroundColor": "#F7F9FC",
+        "navigationBarTextStyle": "black"
+      }
+    },
+    {
+      "path": "pages/profile/index",
+      "style": {
+        "navigationBarTitleText": "三端互通与设置",
+        "navigationBarBackgroundColor": "#F7F9FC",
+        "navigationBarTextStyle": "black"
+      }
+    },
+    {
+      "path": "pages/course-edit/index",
+      "style": {
+        "navigationBarTitleText": "编辑课程",
+        "navigationBarBackgroundColor": "#FFFFFF",
+        "navigationBarTextStyle": "black"
+      }
+    },
+    {
+      "path": "pages/webview-sync/index",
+      "style": {
+        "navigationBarTitleText": "教务系统直连同步",
+        "navigationBarBackgroundColor": "#FFFFFF",
+        "navigationBarTextStyle": "black"
+      }
+    }
+  ],
+  "tabBar": {
+    "color": "#8B95A5",
+    "selectedColor": "#3B7BFF",
+    "backgroundColor": "#FFFFFF",
+    "borderStyle": "white",
+    "list": [
+      {
+        "pagePath": "pages/index/index",
+        "text": "周课表",
+        "iconPath": "static/tabbar/schedule.png",
+        "selectedIconPath": "static/tabbar/schedule-active.png"
+      },
+      {
+        "pagePath": "pages/import/index",
+        "text": "教务同步",
+        "iconPath": "static/tabbar/sync.png",
+        "selectedIconPath": "static/tabbar/sync-active.png"
+      },
+      {
+        "pagePath": "pages/tools/index",
+        "text": "提醒工具",
+        "iconPath": "static/tabbar/tools.png",
+        "selectedIconPath": "static/tabbar/tools-active.png"
+      },
+      {
+        "pagePath": "pages/profile/index",
+        "text": "我的",
+        "iconPath": "static/tabbar/profile.png",
+        "selectedIconPath": "static/tabbar/profile-active.png"
+      }
+    ]
+  },
+  "globalStyle": {
+    "navigationBarTextStyle": "black",
+    "navigationBarTitleText": "轻课表",
+    "navigationBarBackgroundColor": "#F7F9FC",
+    "backgroundColor": "#F7F9FC"
+  }
+}

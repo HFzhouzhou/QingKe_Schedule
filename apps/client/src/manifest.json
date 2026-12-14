@@ -1,0 +1,63 @@
+{
+  "name": "轻课表",
+  "appid": "__UNI__QINGKE01",
+  "description": "适用中国全部学校教务系统的多端互通智能课程表（微信小程序 / iOS / Android）",
+  "versionName": "1.0.0",
+  "versionCode": "100",
+  "transformPx": false,
+  "app-plus": {
+    "usingComponents": true,
+    "nvueStyleCompiler": "uni-app",
+    "compilerVersion": 3,
+    "splashscreen": {
+      "alwaysShowBeforeRender": true,
+      "waiting": true,
+      "autoclose": true,
+      "delay": 0
+    },
+    "modules": {
+      "Push": {}
+    },
+    "distribute": {
+      "android": {
+        "permissions": [
+          "<uses-permission android:name=\"android.permission.INTERNET\"/>",
+          "<uses-permission android:name=\"android.permission.ACCESS_NETWORK_STATE\"/>",
+          "<uses-permission android:name=\"android.permission.POST_NOTIFICATIONS\"/>",
+          "<uses-permission android:name=\"android.permission.SCHEDULE_EXACT_ALARM\"/>",
+          "<uses-permission android:name=\"android.permission.READ_CALENDAR\"/>",
+          "<uses-permission android:name=\"android.permission.WRITE_CALENDAR\"/>",
+          "<uses-permission android:name=\"android.permission.VIBRATE\"/>"
+        ]
+      },
+      "ios": {
+        "dSYMs": false,
+        "privacyDescription": {
+          "NSCalendarsUsageDescription": "用于将您的课程表与上课提醒一键同步至 iOS 系统日历",
+          "NSCalendarsWriteOnlyAccessUsageDescription": "用于将您的课程表写入系统日历",
+          "NSPhotoLibraryUsageDescription": "用于选择课表背景壁纸或上传课表截图进行智能识别"
+        }
+      },
+      "sdkConfigs": {}
+    }
+  },
+  "mp-weixin": {
+    "appid": "wx0000000000000000",
+    "setting": {
+      "urlCheck": false,
+      "es6": true,
+      "postcss": true,
+      "minified": true
+    },
+    "usingComponents": true,
+    "lazyCodeLoading": "requiredComponents",
+    "permission": {}
+  },
+  "h5": {
+    "title": "轻课表 · 全校通用课程表",
+    "router": {
+      "mode": "hash"
+    }
+  },
+  "vueVersion": "3"
+}

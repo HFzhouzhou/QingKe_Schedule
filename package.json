@@ -1,0 +1,23 @@
+{
+  "name": "qingke-schedule",
+  "version": "1.0.0",
+  "private": true,
+  "description": "轻课表 (QingKe Schedule) - 全国全校通用课程表，微信小程序 / iOS / Android 三端云互通",
+  "workspaces": [
+    "packages/*",
+    "apps/*"
+  ],
+  "scripts": {
+    "build:core": "npm --workspace=@qingke/core run build",
+    "test:core": "npm --workspace=@qingke/core run test",
+    "dev:server": "npm --workspace=@qingke/server run dev",
+    "build:server": "npm --workspace=@qingke/server run build",
+    "test:server": "npm --workspace=@qingke/server run test",
+    "dev:h5": "npm --workspace=@qingke/client run dev:h5",
+    "build:h5": "npm --workspace=@qingke/client run build:h5",
+    "dev:mp-weixin": "npm --workspace=@qingke/client run dev:mp-weixin",
+    "build:mp-weixin": "npm --workspace=@qingke/client run build:mp-weixin",
+    "build:app": "npm --workspace=@qingke/client run build:app",
+    "test": "npm run test:core && npm run test:server"
+  }
+}
