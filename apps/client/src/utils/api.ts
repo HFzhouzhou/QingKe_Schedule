@@ -14,7 +14,7 @@ export function getServerBaseUrl(): string {
     return window.location.origin.replace(/\/$/, '');
   }
   // #endif
-  return 'http://193.112.193.58:3456';
+  return 'http://193.112.193.58';
 }
 
 export function setServerBaseUrl(url: string): void {
