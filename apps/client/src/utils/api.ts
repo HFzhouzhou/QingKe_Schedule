@@ -6,7 +6,15 @@ export function getServerBaseUrl(): string {
   if (typeof saved === 'string' && saved.trim()) {
     return saved.trim().replace(/\/$/, '');
   }
-  return 'http://127.0.0.1:3456';
+  // #ifdef H5
+  if (typeof window !== 'undefined' && window.location && window.location.origin) {
+    if (window.location.port === '5173') {
+      return `${window.location.protocol}//${window.location.hostname}:3456`;
+    }
+    return window.location.origin.replace(/\/$/, '');
+  }
+  // #endif
+  return 'http://193.112.193.58:3456';
 }
 
 export function setServerBaseUrl(url: string): void {

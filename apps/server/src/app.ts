@@ -1,4 +1,6 @@
 import crypto from 'node:crypto';
+import fs from 'node:fs';
+import path from 'node:path';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import {
@@ -42,7 +44,10 @@ declare module 'fastify' {
   }
 }
 
-export function buildServer(dbPath: string = ':memory:'): { app: FastifyInstance; db: QingKeDatabase } {
+export function buildServer(
+  dbPath: string = ':memory:',
+  staticDir?: string
+): { app: FastifyInstance; db: QingKeDatabase } {
   const db = new QingKeDatabase(dbPath);
   const app = Fastify({ logger: false, bodyLimit: 10 * 1024 * 1024 });
 
@@ -759,6 +764,54 @@ export function buildServer(dbPath: string = ':memory:'): { app: FastifyInstance
 
     return { schedule: cloned, message: `已成功克隆 ${cloned.courses.length} 门课程` };
   });
+
+  // === Serve built H5 web client on same origin when staticDir exists ===
+  if (staticDir && fs.existsSync(staticDir)) {
+    const resolvedStatic = path.resolve(staticDir);
+    const MIME_TYPES: Record<string, string> = {
+      '.html': 'text/html; charset=utf-8',
+      '.js': 'application/javascript; charset=utf-8',
+      '.mjs': 'application/javascript; charset=utf-8',
+      '.css': 'text/css; charset=utf-8',
+      '.json': 'application/json; charset=utf-8',
+      '.png': 'image/png',
+      '.jpg': 'image/jpeg',
+      '.jpeg': 'image/jpeg',
+      '.gif': 'image/gif',
+      '.svg': 'image/svg+xml',
+      '.ico': 'image/x-icon',
+      '.webp': 'image/webp',
+      '.woff': 'font/woff',
+      '.woff2': 'font/woff2',
+      '.ttf': 'font/ttf',
+    };
+
+    app.setNotFoundHandler(async (req, reply) => {
+      if (req.url.startsWith('/api/')) {
+        return reply.code(404).send({ error: 'API 接口不存在' });
+      }
+      const cleanPath = decodeURIComponent(req.url.split('?')[0] || '/').replace(/^\/+/, '');
+      const candidate = path.resolve(resolvedStatic, cleanPath || 'index.html');
+      const isSafe = candidate.startsWith(resolvedStatic);
+
+      if (isSafe && fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+        const ext = path.extname(candidate).toLowerCase();
+        return reply
+          .header('Content-Type', MIME_TYPES[ext] || 'application/octet-stream')
+          .header('Cache-Control', ext === '.html' ? 'no-cache' : 'public, max-age=86400')
+          .send(fs.readFileSync(candidate));
+      }
+
+      const indexFile = path.join(resolvedStatic, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        return reply
+          .header('Content-Type', 'text/html; charset=utf-8')
+          .header('Cache-Control', 'no-cache')
+          .send(fs.readFileSync(indexFile));
+      }
+      return reply.code(404).send({ error: 'Not Found' });
+    });
+  }
 
   return { app, db };
 }
