@@ -27,8 +27,8 @@
       </view>
     </view>
 
-    <!-- Main Scrollable Content -->
-    <scroll-view scroll-y class="main-scroll" :show-scrollbar="false">
+    <!-- Main Native Scrollable Content (Fixes bottom clipping across H5/MP/App!) -->
+    <view class="main-body">
       <!-- ============ BIG-SCREEN APPLE LIVE HERO CARD ============ -->
       <view class="hero-wrap">
         <view class="live-hero" :class="`mode-${live.mode}`">
@@ -325,7 +325,7 @@
       </view>
 
       <view class="bottom-spacer" />
-    </scroll-view>
+    </view>
 
     <!-- ============ APPLE MINIMAL COURSE DETAIL SHEET ============ -->
     <view v-if="activeCluster" class="sheet-mask" @tap="activeCluster = null">
@@ -557,7 +557,7 @@ const activeSlots = computed(() => {
   return sch ? getActiveTimeSlots(sch) : [];
 });
 
-const gridTotalHeight = computed(() => Math.max(10, activeSlots.value.length) * rowHeightRpx + 12);
+const gridTotalHeight = computed(() => Math.max(1, activeSlots.value.length) * rowHeightRpx + 24);
 
 const weekDates = computed(() => {
   const sch = store.currentSchedule;
@@ -878,13 +878,12 @@ onShareAppMessage(() => ({
 <style lang="scss" scoped>
 .apple-page {
   min-height: 100vh;
-  height: 100vh;
   display: flex;
   flex-direction: column;
   background: #f5f5f7;
   color: #1d1d1f;
   position: relative;
-  overflow: hidden;
+  overflow-x: hidden;
 
   &.is-dark {
     background: #000000;
@@ -955,13 +954,14 @@ onShareAppMessage(() => ({
 
 /* ============ Top Minimal Nav ============ */
 .nav-bar {
-  position: relative;
-  z-index: 10;
+  position: sticky;
+  top: 0;
+  z-index: 25;
   padding: calc(var(--status-bar-height) + 18rpx) 32rpx 14rpx;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  background: rgba(245, 245, 247, 0.84);
+  background: rgba(245, 245, 247, 0.88);
   backdrop-filter: blur(20px);
 }
 
@@ -1038,10 +1038,11 @@ onShareAppMessage(() => ({
   font-weight: 400;
 }
 
-.main-scroll {
+.main-body {
   flex: 1;
   position: relative;
   z-index: 5;
+  padding-bottom: calc(160rpx + env(safe-area-inset-bottom));
 }
 
 /* ============ Apple Big-Screen Live Hero Card ============ */
@@ -1718,7 +1719,7 @@ onShareAppMessage(() => ({
 }
 
 .bottom-spacer {
-  height: 60rpx;
+  height: 48rpx;
 }
 
 /* ============ Apple Spring Bottom Sheets ============ */

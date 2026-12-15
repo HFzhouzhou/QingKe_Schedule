@@ -120,13 +120,16 @@
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue';
 import { onLoad } from '@dcloudio/uni-app';
-import { COLOR_PALETTES, formatWeeks, type CourseSession } from '@qingke/core';
+import { COLOR_PALETTES, formatWeeks, getActiveTimeSlots, type CourseSession } from '@qingke/core';
 import { useAppStore } from '../../stores/app';
 
 const store = useAppStore();
 const editingId = ref<string>('');
 const weekdayLabels = ['星期一', '星期二', '星期三', '星期四', '星期五', '星期六', '星期日'];
-const sectionOptions = Array.from({ length: 12 }, (_, i) => `第 ${i + 1} 节`);
+const sectionOptions = computed(() => {
+  const count = store.currentSchedule ? getActiveTimeSlots(store.currentSchedule).length : 12;
+  return Array.from({ length: Math.max(4, count) }, (_, i) => `第 ${i + 1} 节`);
+});
 
 const maxWeeks = computed(() => store.currentSchedule?.totalWeeks || 18);
 const paletteColors = computed(

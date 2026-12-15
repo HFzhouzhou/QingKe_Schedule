@@ -255,3 +255,86 @@ export function getNextOccurrenceDateForSession(
     endTime: slots[Math.min(1, slots.length - 1)].endTime,
   };
 }
+
+/**
+ * Cross-platform PDF file picker returning { fileName, fileBase64 }.
+ * - H5: native browser file input (.pdf)
+ * - WeChat Mini Program: wx.chooseMessageFile (pick PDF directly from WeChat chats!)
+ * - App: uni.chooseFile / fallback guidance
+ */
+export function pickPdfFileAsBase64(): Promise<{ fileName: string; fileBase64: string }> {
+  return new Promise((resolve, reject) => {
+    // #ifdef H5
+    if (typeof document !== 'undefined') {
+      const input = document.createElement('input');
+      input.type = 'file';
+      input.accept = '.pdf,application/pdf';
+      input.style.display = 'none';
+      document.body.appendChild(input);
+
+      input.onchange = () => {
+        const file = input.files?.[0];
+        document.body.removeChild(input);
+        if (!file) {
+          reject(new Error('未选择文件'));
+          return;
+        }
+        if (file.size > 14 * 1024 * 1024) {
+          reject(new Error('PDF 文件不能超过 14MB'));
+          return;
+        }
+        const reader = new FileReader();
+        reader.onload = () => {
+          resolve({
+            fileName: file.name || 'schedule.pdf',
+            fileBase64: String(reader.result || ''),
+          });
+        };
+        reader.onerror = () => reject(new Error('读取 PDF 文件失败'));
+        reader.readAsDataURL(file);
+      };
+      input.click();
+      return;
+    }
+    // #endif
+
+    // #ifdef MP-WEIXIN
+    const wxApi = (globalThis as unknown as {
+      wx?: {
+        chooseMessageFile?: (opt: Record<string, unknown>) => void;
+        getFileSystemManager?: () => { readFile: (opt: Record<string, unknown>) => void };
+      };
+    }).wx;
+    if (wxApi && typeof wxApi.chooseMessageFile === 'function') {
+      wxApi.chooseMessageFile({
+        count: 1,
+        type: 'file',
+        extension: ['pdf'],
+        success: (res: { tempFiles?: Array<{ path: string; name?: string }> }) => {
+          const f = res.tempFiles?.[0];
+          if (!f?.path) {
+            reject(new Error('未选择 PDF 文件'));
+            return;
+          }
+          const fsm = wxApi.getFileSystemManager?.();
+          fsm?.readFile({
+            filePath: f.path,
+            encoding: 'base64',
+            success: (r: { data?: string }) => {
+              resolve({
+                fileName: f.name || 'schedule.pdf',
+                fileBase64: String(r.data || ''),
+              });
+            },
+            fail: () => reject(new Error('读取微信 PDF 文件失败')),
+          });
+        },
+        fail: () => reject(new Error('已取消选择文件')),
+      });
+      return;
+    }
+    // #endif
+
+    reject(new Error('当前运行环境请通过浏览器或微信聊天选择 PDF 文件'));
+  });
+}

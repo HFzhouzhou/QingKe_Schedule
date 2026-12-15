@@ -2,6 +2,7 @@ import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
 import { buildServer } from '../src/app.js';
+import { parsePdfTextItems } from '../src/pdf-parser.js';
 
 describe('@qingke/server - Multi-Platform Cloud Sync API', () => {
   let app: FastifyInstance;
@@ -164,5 +165,50 @@ describe('@qingke/server - Multi-Platform Cloud Sync API', () => {
       url: '/api/portal/browse?url=http://127.0.0.1:3456/api/health',
     });
     assert.equal(ssrfRes.statusCode, 403);
+  });
+
+  it('parses uploaded real binary PDF timetable via pdfjs-dist 2D coordinates & Chinese PDF coordinates', async () => {
+    // 1. Download generated valid binary PDF & upload it to POST /api/import/pdf
+    const sampleRes = await app.inject({ method: 'GET', url: '/api/import/sample-pdf' });
+    assert.equal(sampleRes.statusCode, 200);
+    const pdfBase64 = sampleRes.rawPayload.toString('base64');
+
+    const uploadRes = await app.inject({
+      method: 'POST',
+      url: '/api/import/pdf',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        fileBase64: `data:application/pdf;base64,${pdfBase64}`,
+        fileName: 'fall2026.pdf',
+        targetScheduleId: scheduleAId,
+      },
+    });
+    assert.equal(uploadRes.statusCode, 200);
+    const body = uploadRes.json();
+    assert.equal(body.success, true);
+    assert.equal(body.strategy, 'grid-2d');
+    assert.equal(body.courses.length, 5);
+    assert.ok(body.diff);
+
+    // 2. Verify Chinese 2D coordinate grid reconstruction
+    const cnRes = parsePdfTextItems([
+      { text: '星河大学2026秋季个人课表', x: 60, y: 780, width: 200, height: 14, page: 1 },
+      { text: '节次', x: 40, y: 730, width: 30, height: 10, page: 1 },
+      { text: '星期一', x: 110, y: 730, width: 40, height: 10, page: 1 },
+      { text: '星期二', x: 210, y: 730, width: 40, height: 10, page: 1 },
+      { text: '星期三', x: 310, y: 730, width: 40, height: 10, page: 1 },
+      { text: '星期四', x: 410, y: 730, width: 40, height: 10, page: 1 },
+      { text: '星期五', x: 510, y: 730, width: 40, height: 10, page: 1 },
+      { text: '1-2节', x: 40, y: 670, width: 32, height: 10, page: 1 },
+      { text: '高等数学(上)', x: 105, y: 676, width: 70, height: 10, page: 1 },
+      { text: '1-15周(单) @明德楼-201', x: 105, y: 662, width: 85, height: 9, page: 1 },
+      { text: '张明远', x: 105, y: 649, width: 35, height: 9, page: 1 },
+    ]);
+    assert.equal(cnRes.success, true);
+    assert.equal(cnRes.detectedSchoolName, '星河大学');
+    assert.equal(cnRes.courses.length, 1);
+    assert.equal(cnRes.courses[0].name, '高等数学(上)');
+    assert.equal(cnRes.courses[0].room, '明德楼-201');
+    assert.deepEqual(cnRes.courses[0].weeks, [1, 3, 5, 7, 9, 11, 13, 15]);
   });
 });

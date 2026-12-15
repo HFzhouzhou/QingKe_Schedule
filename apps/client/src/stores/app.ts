@@ -20,6 +20,7 @@ import {
   type SeasonMode,
   type SyncDiffReport,
   type SyncHistoryRecord,
+  type TimeSlot,
   type UserPreferences,
 } from '@qingke/core';
 import { apiRequest, getAuthToken, setAuthToken } from '../utils/api';
@@ -432,10 +433,49 @@ export const useAppStore = defineStore('qingke-app', {
       if (patch.seasonMode !== undefined) sch.seasonMode = patch.seasonMode;
       if (patch.timeTableId) {
         const tpl = TIME_TABLE_TEMPLATES.find((t) => t.id === patch.timeTableId);
-        if (tpl) sch.timeTable = tpl;
+        if (tpl) {
+          sch.timeTable = {
+            ...tpl,
+            summerSlots: tpl.summerSlots.map((s) => ({ ...s })),
+            winterSlots: tpl.winterSlots.map((s) => ({ ...s })),
+          };
+        }
       }
       sch.updatedAt = new Date().toISOString();
       this.selectedWeek = this.currentSemesterWeekInfo.clampedWeek;
+      this.persistLocal();
+      this.pushCurrentScheduleToCloud();
+    },
+
+    saveCustomTimeSlots(slots: TimeSlot[]): void {
+      const sch = this.currentSchedule;
+      if (!sch || slots.length === 0) return;
+      const normalized: TimeSlot[] = slots.map((s, idx) => {
+        const hour = parseInt(s.startTime.split(':')[0] || '8', 10);
+        const period: TimeSlot['period'] =
+          hour < 12 ? 'morning' : hour < 18 ? 'afternoon' : 'evening';
+        return {
+          section: idx + 1,
+          startTime: s.startTime,
+          endTime: s.endTime,
+          period,
+        };
+      });
+      const clonedTable = {
+        ...sch.timeTable,
+        id: 'tpl-custom',
+        name: '自定义作息时间表',
+        summerSlots:
+          sch.seasonMode === 'summer'
+            ? normalized
+            : sch.timeTable.summerSlots.map((s) => ({ ...s })),
+        winterSlots:
+          sch.seasonMode === 'winter'
+            ? normalized
+            : sch.timeTable.winterSlots.map((s) => ({ ...s })),
+      };
+      sch.timeTable = clonedTable;
+      sch.updatedAt = new Date().toISOString();
       this.persistLocal();
       this.pushCurrentScheduleToCloud();
     },
@@ -791,6 +831,72 @@ export const useAppStore = defineStore('qingke-app', {
 
     clearPendingSync(): void {
       this.pendingSync = null;
+    },
+
+    // === Upload & Parse PDF Schedule (2D Coordinate Grid + List Parser) ===
+    async previewPdfUploadSync(params: {
+      fileBase64: string;
+      fileName?: string;
+      schoolName?: string;
+    }): Promise<PendingSyncState> {
+      const sch = this.currentSchedule;
+      if (!sch) throw new Error('无活动课表');
+      this.syncing = true;
+      try {
+        const res = await apiRequest<{
+          success: boolean;
+          strategy: string;
+          pageCount: number;
+          detectedSchoolName?: string;
+          warnings: string[];
+          rawCourses?: ParsedCourseInput[];
+          courses?: Course[];
+        }>('/api/import/pdf', {
+          method: 'POST',
+          timeout: 30000,
+          data: {
+            fileBase64: params.fileBase64,
+            fileName: params.fileName || 'schedule.pdf',
+            schoolName: params.schoolName,
+            targetScheduleId: sch.id,
+          },
+        });
+
+        const parsedRaw = res.rawCourses || [];
+        if (!res.success || parsedRaw.length === 0) {
+          throw new Error(res.warnings?.[0] || '未能从该 PDF 中提取到课表，请确认上传的是文字版课表 PDF');
+        }
+
+        const incomingCourses = groupParsedIntoCourses(parsedRaw, sch.id, 'official');
+        const diff = computeCourseDiff(sch.courses, incomingCourses);
+        const resolvedSchool =
+          params.schoolName?.trim() ||
+          res.detectedSchoolName ||
+          sch.schoolBinding?.schoolName ||
+          `PDF课表（${params.fileName || '已导入'}）`;
+
+        const strategyText =
+          res.strategy === 'grid-2d'
+            ? '2D 网格坐标识别'
+            : res.strategy === 'list-rows'
+              ? '列表排课识别'
+              : '智能文本识别';
+
+        const state: PendingSyncState = {
+          mode: 'payload',
+          schoolName: resolvedSchool,
+          systemType: 'generic-table',
+          portalUrl: sch.schoolBinding?.portalUrl || '',
+          lastScheduleUrl: sch.schoolBinding?.lastScheduleUrl || '',
+          message: `PDF ${strategyText}成功（共 ${res.pageCount} 页 · 提取 ${incomingCourses.length} 门课）`,
+          diff,
+          incomingCourses,
+        };
+        this.pendingSync = state;
+        return state;
+      } finally {
+        this.syncing = false;
+      }
     },
 
     // === 6-Digit Share Code ===

@@ -38,6 +38,14 @@
       }
     },
     {
+      "path": "pages/timetable-edit/index",
+      "style": {
+        "navigationBarTitleText": "自定义每节课时间",
+        "navigationBarBackgroundColor": "#F5F5F7",
+        "navigationBarTextStyle": "black"
+      }
+    },
+    {
       "path": "pages/tools/index",
       "style": {
         "navigationBarTitleText": "考试与空课工具",

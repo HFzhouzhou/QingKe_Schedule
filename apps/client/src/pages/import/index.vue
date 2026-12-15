@@ -6,7 +6,7 @@
       <text class="large-sub">任意学校输入教务网址，点开课表页一键自适应识别</text>
     </view>
 
-    <scroll-view scroll-y class="page-scroll" :show-scrollbar="false">
+    <view class="page-body">
       <!-- 1. Saved School: 1-Tap Fast Repeat Sync Card -->
       <view v-if="savedBinding" class="fast-sync-card anim-rise">
         <view class="fs-top">
@@ -55,6 +55,29 @@
         <!-- Instant Interactive Demo Portal Pill -->
         <view class="demo-portal-btn" @tap="openDemoSchoolPortal">
           <text>✨ 打开演示教务门户（体验登录 → 进课表 → 自适应识别）</text>
+        </view>
+      </view>
+
+      <!-- 2.5 Upload PDF Schedule Card -->
+      <view class="apple-card anim-rise" style="animation-delay: 85ms">
+        <view class="row-between">
+          <text class="card-heading no-mb">📄 上传 PDF 课表识别同步</text>
+          <text class="pdf-badge">支持 2D 网格坐标</text>
+        </view>
+        <text class="card-caption" style="margin-top: 8rpx">
+          直接上传教务系统导出的 PDF 个人课表（微信端可直接从聊天记录选取），自动识别单双周、节次与教室并无损对比更新。
+        </text>
+        <view
+          class="primary-btn pdf-btn"
+          :class="{ disabled: pdfUploading }"
+          @tap="uploadAndParsePdf"
+        >
+          <text>{{ pdfUploading ? '正在解析 PDF 课表...' : '选择 PDF 课表文件并识别' }}</text>
+        </view>
+        <view class="pdf-sub-actions">
+          <text class="pdf-link" @tap="testSamplePdfParse">✨ 一键试跑 PDF 识别</text>
+          <text class="pdf-sep">·</text>
+          <text class="pdf-link" @tap="downloadSamplePdf">下载示例 PDF 文件</text>
         </view>
       </view>
 
@@ -115,7 +138,7 @@
       </view>
 
       <view class="bottom-spacer" />
-    </scroll-view>
+    </view>
   </view>
 </template>
 
@@ -124,6 +147,7 @@ import { computed, ref } from 'vue';
 import { searchSchools, type SchoolProfile } from '@qingke/core';
 import { useAppStore } from '../../stores/app';
 import { getServerBaseUrl } from '../../utils/api';
+import { pickPdfFileAsBase64 } from '../../utils/platform';
 
 const store = useAppStore();
 const theme = computed(() => store.preferences.theme);
@@ -134,6 +158,7 @@ const schoolSearch = ref('');
 const expandedTool = ref<'' | 'code' | 'paste'>('');
 const shareCodeInput = ref('');
 const pasteContent = ref('');
+const pdfUploading = ref(false);
 
 const savedBinding = computed(() => store.currentSchedule?.schoolBinding || null);
 
@@ -219,12 +244,90 @@ async function parsePastedContent() {
     uni.showToast({ title: err instanceof Error ? err.message : '未识别到课表内容', icon: 'none' });
   }
 }
+
+async function uploadAndParsePdf() {
+  if (pdfUploading.value) return;
+  try {
+    const picked = await pickPdfFileAsBase64();
+    pdfUploading.value = true;
+    await store.previewPdfUploadSync({
+      fileBase64: picked.fileBase64,
+      fileName: picked.fileName,
+      schoolName: schoolNameInput.value.trim() || undefined,
+    });
+    uni.showToast({ title: 'PDF 识别成功，请核对变更', icon: 'success' });
+    uni.switchTab({ url: '/pages/index/index' });
+  } catch (err) {
+    const msg = err instanceof Error ? err.message : 'PDF 识别失败';
+    if (!msg.includes('取消') && !msg.includes('未选择')) {
+      uni.showToast({ title: msg, icon: 'none', duration: 2800 });
+    }
+  } finally {
+    pdfUploading.value = false;
+  }
+}
+
+async function testSamplePdfParse() {
+  if (pdfUploading.value) return;
+  pdfUploading.value = true;
+  try {
+    const url = `${getServerBaseUrl()}/api/import/sample-pdf`;
+    const base64 = await new Promise<string>((resolve, reject) => {
+      uni.request({
+        url,
+        method: 'GET',
+        responseType: 'arraybuffer',
+        success: (res) => {
+          if (res.statusCode >= 200 && res.statusCode < 300 && res.data) {
+            const buf = res.data as ArrayBuffer;
+            if (typeof uni.arrayBufferToBase64 === 'function') {
+              resolve(uni.arrayBufferToBase64(buf));
+            } else {
+              const bytes = new Uint8Array(buf);
+              let binary = '';
+              for (let i = 0; i < bytes.length; i++) binary += String.fromCharCode(bytes[i]);
+              resolve(btoa(binary));
+            }
+          } else {
+            reject(new Error('获取示例 PDF 失败'));
+          }
+        },
+        fail: () => reject(new Error('无法连接云端 PDF 解析服务')),
+      });
+    });
+
+    await store.previewPdfUploadSync({
+      fileBase64: base64,
+      fileName: '示例课表-2026秋.pdf',
+      schoolName: '轻课表演示高校（PDF导入）',
+    });
+    uni.showToast({ title: 'PDF 课表识别成功！', icon: 'success' });
+    uni.switchTab({ url: '/pages/index/index' });
+  } catch (err) {
+    uni.showToast({ title: err instanceof Error ? err.message : '试跑失败', icon: 'none' });
+  } finally {
+    pdfUploading.value = false;
+  }
+}
+
+function downloadSamplePdf() {
+  const url = `${getServerBaseUrl()}/api/import/sample-pdf`;
+  // #ifdef H5
+  if (typeof window !== 'undefined') {
+    window.open(url, '_blank');
+    return;
+  }
+  // #endif
+  uni.setClipboardData({
+    data: url,
+    success: () => uni.showToast({ title: '示例 PDF 下载链接已复制', icon: 'none' }),
+  });
+}
 </script>
 
 <style lang="scss" scoped>
 .sync-page {
   min-height: 100vh;
-  height: 100vh;
   display: flex;
   flex-direction: column;
   background: #f5f5f7;
@@ -272,9 +375,9 @@ async function parsePastedContent() {
   margin-top: 8rpx;
 }
 
-.page-scroll {
+.page-body {
   flex: 1;
-  padding: 8rpx 28rpx 0;
+  padding: 8rpx 28rpx calc(160rpx + env(safe-area-inset-bottom));
 }
 
 .fast-sync-card {
@@ -432,6 +535,40 @@ async function parsePastedContent() {
   font-size: 23rpx;
   font-weight: 600;
   text-align: center;
+}
+
+.pdf-badge {
+  font-size: 20rpx;
+  padding: 6rpx 14rpx;
+  border-radius: 999rpx;
+  background: rgba(52, 199, 89, 0.14);
+  color: #1b8a39;
+  font-weight: 600;
+}
+
+.pdf-btn {
+  background: linear-gradient(135deg, #1d1d1f 0%, #3a3a3c 100%);
+  &.disabled {
+    opacity: 0.6;
+  }
+}
+
+.pdf-sub-actions {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 14rpx;
+  margin-top: 16rpx;
+}
+
+.pdf-link {
+  font-size: 23rpx;
+  color: #0071e3;
+  font-weight: 600;
+}
+
+.pdf-sep {
+  color: #aeaeb2;
 }
 
 .row-between {

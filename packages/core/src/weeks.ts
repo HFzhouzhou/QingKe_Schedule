@@ -94,8 +94,8 @@ export function parseWeekExpression(expr: string, defaultMaxWeek = 16): number[]
 
   for (const seg of segments) {
     let parity: 'all' | 'odd' | 'even' = globalParity;
-    if (/单/.test(seg)) parity = 'odd';
-    else if (/双/.test(seg)) parity = 'even';
+    if (/单|odd/i.test(seg)) parity = 'odd';
+    else if (/双|even/i.test(seg)) parity = 'even';
 
     // Strip non-numeric/range wrappers while preserving digits and hyphen
     const numericPart = seg.replace(/[^0-9-]/g, '');

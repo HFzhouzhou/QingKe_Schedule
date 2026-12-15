@@ -38,6 +38,7 @@ import {
   fetchScheduleWithAuthorizedCookie,
 } from './academic-sync.js';
 import { registerPortalBrowserRoutes } from './portal-browser.js';
+import { buildSampleSchedulePdfBuffer, parsePdfBuffer } from './pdf-parser.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -50,7 +51,7 @@ export function buildServer(
   staticDir?: string
 ): { app: FastifyInstance; db: QingKeDatabase } {
   const db = new QingKeDatabase(dbPath);
-  const app = Fastify({ logger: false, bodyLimit: 10 * 1024 * 1024 });
+  const app = Fastify({ logger: false, bodyLimit: 20 * 1024 * 1024 });
 
   app.register(cors, {
     origin: true,
@@ -439,6 +440,72 @@ export function buildServer(
       courses: grouped,
       diff,
     };
+  });
+
+  // === PDF Course Schedule Upload & Coordinate-Aware Parser (Works with or without login!) ===
+  app.get('/api/import/sample-pdf', async (_req, reply) => {
+    const pdfBuf = buildSampleSchedulePdfBuffer();
+    return reply
+      .header('Content-Type', 'application/pdf')
+      .header('Content-Disposition', 'attachment; filename="qingke-sample-schedule.pdf"')
+      .send(pdfBuf);
+  });
+
+  app.post('/api/import/pdf', async (req, reply) => {
+    const body = (req.body || {}) as {
+      fileBase64?: string;
+      fileName?: string;
+      schoolName?: string;
+      targetScheduleId?: string;
+    };
+
+    if (!body.fileBase64 || !body.fileBase64.trim()) {
+      return reply.code(400).send({ error: '请上传 PDF 文件内容' });
+    }
+
+    try {
+      const cleanedBase64 = body.fileBase64.replace(/^data:[^;]+;base64,/, '').trim();
+      const rawBuf = Buffer.from(cleanedBase64, 'base64');
+      if (rawBuf.length < 20) {
+        return reply.code(400).send({ error: 'PDF 文件损坏或为空' });
+      }
+
+      const parsed = await parsePdfBuffer(new Uint8Array(rawBuf), body.schoolName);
+      const courses = groupParsedIntoCourses(
+        parsed.courses,
+        body.targetScheduleId || 'pdf_preview',
+        'official'
+      );
+
+      // Compute Diff automatically if user is authenticated and passed targetScheduleId
+      let diff = null;
+      const authHeader = req.headers.authorization || '';
+      const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+      const tokenPayload = verifyAuthToken(rawToken);
+      if (tokenPayload && body.targetScheduleId) {
+        const target = db.getScheduleById(body.targetScheduleId);
+        if (target && target.ownerId === tokenPayload.uid) {
+          diff = computeCourseDiff(target.courses, courses);
+        }
+      }
+
+      return reply.send({
+        success: parsed.success,
+        strategy: parsed.strategy,
+        pageCount: parsed.pageCount,
+        extractedChars: parsed.extractedChars,
+        detectedSchoolName: parsed.detectedSchoolName,
+        fileName: body.fileName || 'schedule.pdf',
+        warnings: parsed.warnings,
+        courses,
+        rawCourses: parsed.courses,
+        diff,
+      });
+    } catch (err) {
+      return reply.code(422).send({
+        error: `PDF 解析失败：${err instanceof Error ? err.message : String(err)}`,
+      });
+    }
   });
 
   // === Multimodal AI Screenshot-to-Schedule Endpoint ===

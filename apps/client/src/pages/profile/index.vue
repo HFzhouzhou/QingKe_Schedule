@@ -4,7 +4,7 @@
       <text class="large-title">设置</text>
     </view>
 
-    <scroll-view scroll-y class="page-scroll" :show-scrollbar="false">
+    <view class="page-body">
       <!-- 1. Apple Minimal Reminder Section (Super Clean!) -->
       <text class="group-header">上课提醒</text>
       <view class="inset-group">
@@ -62,6 +62,16 @@
               夏令时
             </view>
           </view>
+        </view>
+
+        <view class="row-sep" />
+
+        <view class="setting-row" @tap="goCustomTimeTable">
+          <view class="row-col">
+            <text class="row-title">自定义每节课时间</text>
+            <text class="row-sub">自由修改每节起止时间与总节数</text>
+          </view>
+          <text class="row-value">{{ activeSlotsSummary }} ›</text>
         </view>
 
         <view class="row-sep" />
@@ -181,7 +191,7 @@
       </view>
 
       <view class="bottom-spacer" />
-    </scroll-view>
+    </view>
 
     <!-- Login / Register Modal -->
     <view v-if="showAuthModal" class="modal-mask" @tap="showAuthModal = false">
@@ -203,7 +213,7 @@
 
 <script setup lang="ts">
 import { computed, reactive, ref } from 'vue';
-import { COLOR_PALETTES, type SeasonMode, type ThemeSettings } from '@qingke/core';
+import { COLOR_PALETTES, getActiveTimeSlots, type SeasonMode, type ThemeSettings } from '@qingke/core';
 import { useAppStore } from '../../stores/app';
 import {
   exportScheduleIcsLocally,
@@ -214,6 +224,12 @@ const store = useAppStore();
 const theme = computed(() => store.preferences.theme);
 const rem = computed(() => store.preferences.reminder);
 const palettes = COLOR_PALETTES;
+const activeSlotsSummary = computed(() => {
+  const sch = store.currentSchedule;
+  if (!sch) return '12节';
+  const slots = getActiveTimeSlots(sch);
+  return `${slots.length}节 · ${slots[0]?.startTime || '08:00'}起`;
+});
 
 const showAuthModal = ref(false);
 const authMode = ref<'login' | 'register'>('login');
@@ -336,6 +352,10 @@ async function manualCloudSync() {
   }
 }
 
+function goCustomTimeTable() {
+  uni.navigateTo({ url: '/pages/timetable-edit/index' });
+}
+
 function goExtraTools() {
   uni.navigateTo({ url: '/pages/tools/index' });
 }
@@ -344,7 +364,6 @@ function goExtraTools() {
 <style lang="scss" scoped>
 .settings-page {
   min-height: 100vh;
-  height: 100vh;
   display: flex;
   flex-direction: column;
   background: #f5f5f7;
@@ -388,9 +407,9 @@ function goExtraTools() {
   color: #1d1d1f;
 }
 
-.page-scroll {
+.page-body {
   flex: 1;
-  padding: 0 28rpx;
+  padding: 0 28rpx calc(160rpx + env(safe-area-inset-bottom));
 }
 
 .group-header {
