@@ -37,6 +37,7 @@ import {
   buildSimulatedAcademicUpdatePayload,
   fetchScheduleWithAuthorizedCookie,
 } from './academic-sync.js';
+import { registerPortalBrowserRoutes } from './portal-browser.js';
 
 declare module 'fastify' {
   interface FastifyRequest {
@@ -92,6 +93,8 @@ export function buildServer(
     supportedSystems: defaultParserRegistry.listAdapters(),
     timestamp: new Date().toISOString(),
   }));
+
+  registerPortalBrowserRoutes(app);
 
   // === Unified Multi-Platform Auth (WeChat Mini Program + iOS + Android + H5) ===
   app.post('/api/auth/register', async (req, reply) => {

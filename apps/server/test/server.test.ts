@@ -148,4 +148,21 @@ describe('@qingke/server - Multi-Platform Cloud Sync API', () => {
     assert.equal(schRes.statusCode, 200);
     assert.ok(schRes.json().schools.length >= 2);
   });
+
+  it('serves interactive demo academic portal & enforces SSRF guard on portal browser', async () => {
+    const demoRes = await app.inject({
+      method: 'GET',
+      url: '/api/portal/demo-school?page=timetable',
+    });
+    assert.equal(demoRes.statusCode, 200);
+    assert.ok(demoRes.body.includes('高等数学(上)'));
+    assert.ok(demoRes.body.includes('rowspan="2"'));
+
+    // SSRF protection must block localhost/private IPs
+    const ssrfRes = await app.inject({
+      method: 'GET',
+      url: '/api/portal/browse?url=http://127.0.0.1:3456/api/health',
+    });
+    assert.equal(ssrfRes.statusCode, 403);
+  });
 });

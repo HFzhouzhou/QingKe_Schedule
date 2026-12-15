@@ -1,502 +1,487 @@
 <template>
-  <view class="page-root" :class="{ 'is-dark': theme.darkMode }">
-    <!-- Optional Custom Wallpaper Background -->
+  <view class="apple-page" :class="{ 'is-dark': theme.darkMode }">
+    <!-- Optional Custom Wallpaper -->
     <image
       v-if="theme.backgroundImage"
-      class="wallpaper-img"
+      class="wallpaper-bg"
       :src="theme.backgroundImage"
       mode="aspectFill"
       :style="{ filter: theme.backgroundBlur ? `blur(${theme.backgroundBlur}px)` : 'none' }"
     />
-    <view v-if="theme.backgroundImage" class="wallpaper-mask" />
+    <view v-if="theme.backgroundImage" class="wallpaper-scrim" />
 
-    <!-- Top Glassmorphic Header -->
-    <view class="top-header">
-      <view class="header-row-1">
-        <view class="title-block" @tap="showWeekBar = !showWeekBar">
-          <view class="week-line">
-            <text class="week-title">第 {{ store.selectedWeek }} 周</text>
-            <view v-if="isViewingCurrentWeek" class="badge-current">本周</view>
-            <view v-else class="badge-back" @tap.stop="store.jumpToCurrentWeek()">回到本周</view>
-            <text class="caret">{{ showWeekBar ? '▴' : '▾' }}</text>
-          </view>
-          <text class="sub-info">
-            {{ currentMonthLabel }} · {{ scheduleName }} ·
-            {{ store.currentSchedule?.seasonMode === 'summer' ? '夏令时' : '冬令时' }}
-          </text>
+    <!-- Top Minimal Apple Bar -->
+    <view class="nav-bar">
+      <view class="nav-left">
+        <text class="nav-date">{{ live.dateText }}</text>
+        <text class="nav-week">{{ live.weekLabel }} · {{ scheduleName }}</text>
+      </view>
+      <view class="nav-actions">
+        <view class="glass-pill sync-pill" @tap="openQuickSync">
+          <text class="pill-icon">⟳</text>
+          <text class="pill-label">同步</text>
         </view>
+        <view class="glass-circle" @tap="goAddCourse">
+          <text class="plus-glyph">+</text>
+        </view>
+      </view>
+    </view>
 
-        <view class="header-actions">
+    <!-- Main Scrollable Content -->
+    <scroll-view scroll-y class="main-scroll" :show-scrollbar="false">
+      <!-- ============ BIG-SCREEN APPLE LIVE HERO CARD ============ -->
+      <view class="hero-wrap">
+        <view class="live-hero" :class="`mode-${live.mode}`">
+          <!-- Row 1: Giant Live Clock + Live Status Pill -->
+          <view class="hero-clock-row">
+            <view class="clock-group">
+              <text class="clock-hm">{{ live.nowTimeText }}</text>
+              <text class="clock-sec">:{{ live.nowSecondsText }}</text>
+            </view>
+
+            <view v-if="live.mode === 'in-class'" class="status-pill ongoing">
+              <view class="pulse-dot" />
+              <text class="status-pill-text">上课中 · 剩 {{ live.activeClass?.remainingMinutes }} 分钟</text>
+            </view>
+            <view v-else-if="live.mode === 'upcoming'" class="status-pill upcoming">
+              <view class="blue-dot" />
+              <text class="status-pill-text">{{ formatCountdown(live.nextClass?.remainingMinutes || 0) }}后上课</text>
+            </view>
+            <view v-else-if="live.mode === 'done-today'" class="status-pill done">
+              <text class="status-pill-text">今日已结课</text>
+            </view>
+            <view v-else class="status-pill rest">
+              <text class="status-pill-text">{{ live.mode === 'no-class-today' ? '今日无课' : live.weekLabel }}</text>
+            </view>
+          </view>
+
+          <!-- Row 2: Active / Next Class Big Display -->
+          <view v-if="live.mode === 'in-class' && live.activeClass" class="hero-focus">
+            <text class="hero-kicker">正在进行 · 第{{ live.activeClass.startSection }}-{{ live.activeClass.endSection }}节</text>
+            <text class="hero-course">{{ live.activeClass.displayName }}</text>
+            <view class="hero-meta-row">
+              <view class="meta-chip accent">
+                <text>📍 {{ live.activeClass.room }}</text>
+              </view>
+              <view class="meta-chip">
+                <text>{{ live.activeClass.startTime }} – {{ live.activeClass.endTime }}</text>
+              </view>
+              <view v-if="live.activeClass.teacher" class="meta-chip">
+                <text>{{ live.activeClass.teacher }}</text>
+              </view>
+            </view>
+
+            <!-- Smooth Animated Progress Bar -->
+            <view class="progress-wrap">
+              <view class="progress-track">
+                <view
+                  class="progress-fill"
+                  :style="{
+                    width: live.activeClass.progressPct + '%',
+                    backgroundColor: live.activeClass.color,
+                  }"
+                />
+              </view>
+              <view class="progress-labels">
+                <text>{{ live.activeClass.startTime }}</text>
+                <text class="prog-pct">已进行 {{ live.activeClass.progressPct }}%</text>
+                <text>{{ live.activeClass.endTime }}</text>
+              </view>
+            </view>
+
+            <view v-if="live.nextClass" class="hero-next-line">
+              <text class="next-tag">下一节</text>
+              <text class="next-text">
+                {{ live.nextClass.startTime }} {{ live.nextClass.displayName }} · {{ live.nextClass.room }}
+              </text>
+            </view>
+          </view>
+
+          <view v-else-if="live.mode === 'upcoming' && live.nextClass" class="hero-focus">
+            <text class="hero-kicker">下一节课 · 第{{ live.nextClass.startSection }}-{{ live.nextClass.endSection }}节</text>
+            <text class="hero-course">{{ live.nextClass.displayName }}</text>
+            <view class="hero-meta-row">
+              <view class="meta-chip accent">
+                <text>📍 {{ live.nextClass.room }}</text>
+              </view>
+              <view class="meta-chip">
+                <text>{{ live.nextClass.startTime }} – {{ live.nextClass.endTime }}</text>
+              </view>
+              <view v-if="live.nextClass.teacher" class="meta-chip">
+                <text>{{ live.nextClass.teacher }}</text>
+              </view>
+            </view>
+          </view>
+
+          <view v-else class="hero-focus rest-focus">
+            <text class="hero-course rest-title">
+              {{ live.mode === 'done-today' ? '今天辛苦啦，好好休息' : '享受轻松自由的一天' }}
+            </text>
+            <text v-if="live.tomorrowFirst" class="hero-rest-sub">
+              明日首节 · {{ live.tomorrowFirst.startTime }}《{{ live.tomorrowFirst.courseName }}》@{{ live.tomorrowFirst.room }}
+            </text>
+            <text v-else class="hero-rest-sub">
+              明日暂无排课，可随时在「周课表」查看整周安排
+            </text>
+          </view>
+        </view>
+      </view>
+
+      <!-- ============ APPLE SEGMENTED CONTROL (今日 / 周课表) ============ -->
+      <view class="seg-container">
+        <view class="apple-segmented">
           <view
-            class="btn-oneclick"
-            :class="{ 'is-spinning': store.syncing }"
-            @tap="openOneClickSyncModal"
+            class="seg-thumb"
+            :style="{ transform: viewMode === 'today' ? 'translateX(0%)' : 'translateX(100%)' }"
+          />
+          <view
+            class="seg-btn"
+            :class="{ active: viewMode === 'today' }"
+            @tap="viewMode = 'today'"
           >
-            <text class="sync-icon">⟳</text>
-            <text class="sync-text">{{ store.syncing ? '同步中' : '一键更新' }}</text>
+            <text>今日焦点 ({{ live.todayClasses.length }})</text>
           </view>
-          <view class="btn-add" @tap="goAddCourse">
-            <text class="add-icon">+</text>
+          <view
+            class="seg-btn"
+            :class="{ active: viewMode === 'week' }"
+            @tap="viewMode = 'week'"
+          >
+            <text>周课表</text>
           </view>
         </view>
       </view>
 
-      <!-- Bound School & Sync Status Strip -->
-      <view class="school-strip" @tap="openOneClickSyncModal">
-        <view class="school-strip-left">
-          <text class="dot-live" />
-          <text class="school-strip-text">
-            {{ boundSchoolLabel }}
-          </text>
+      <!-- ============ VIEW 1: BIG-SCREEN TODAY TIMELINE ============ -->
+      <view v-if="viewMode === 'today'" class="today-section anim-fade-in">
+        <view v-if="live.todayClasses.length === 0" class="empty-apple-card">
+          <text class="empty-emoji">☀️</text>
+          <text class="empty-title">今天没有排课</text>
+          <text class="empty-sub">切换到「周课表」查看本周全部课程，或点击右上角「同步」导入学校课表</text>
         </view>
-        <text class="school-strip-right">{{ lastSyncText }}</text>
+
+        <view
+          v-for="(item, idx) in live.todayClasses"
+          :key="item.courseId + '-' + item.sessionId"
+          class="today-card anim-card-rise"
+          :class="[`state-${item.status}`]"
+          :style="{ animationDelay: `${idx * 55}ms` }"
+          @tap="openCourseById(item.courseId, item.sessionId)"
+        >
+          <view class="tc-accent" :style="{ backgroundColor: item.color }" />
+
+          <view class="tc-time-col">
+            <text class="tc-start">{{ item.startTime }}</text>
+            <text class="tc-end">{{ item.endTime }}</text>
+            <text class="tc-sec">{{ item.startSection }}-{{ item.endSection }}节</text>
+          </view>
+
+          <view class="tc-main">
+            <text class="tc-title">{{ item.displayName }}</text>
+            <view class="tc-sub-row">
+              <text class="tc-room">📍 {{ item.room }}</text>
+              <text v-if="item.teacher" class="tc-teacher">· {{ item.teacher }}</text>
+            </view>
+            <view v-if="item.status === 'ongoing'" class="tc-mini-bar">
+              <view
+                class="tc-mini-fill"
+                :style="{ width: item.progressPct + '%', backgroundColor: item.color }"
+              />
+            </view>
+          </view>
+
+          <view class="tc-badge-col">
+            <view v-if="item.status === 'ongoing'" class="tc-state-pill live">
+              <view class="pulse-dot sm" />
+              <text>正在上</text>
+            </view>
+            <view v-else-if="item.status === 'next'" class="tc-state-pill next">
+              <text>{{ formatCountdown(item.remainingMinutes) }}后</text>
+            </view>
+            <view v-else-if="item.status === 'past'" class="tc-state-pill past">
+              <text>已结束</text>
+            </view>
+            <view v-else class="tc-state-pill wait">
+              <text>待上课</text>
+            </view>
+          </view>
+        </view>
       </view>
 
-      <!-- Collapsible Week Switcher & Multi-Schedule Strip -->
-      <view v-if="showWeekBar" class="week-drawer">
-        <scroll-view scroll-x class="week-scroll" :show-scrollbar="false">
-          <view class="week-pills">
+      <!-- ============ VIEW 2: APPLE MINIMAL WEEKLY GRID ============ -->
+      <view
+        v-else
+        class="week-section anim-fade-in"
+        @touchstart="onGridTouchStart"
+        @touchend="onGridTouchEnd"
+      >
+        <!-- Clean Week Bar -->
+        <view class="week-toolbar">
+          <view class="wk-arrow" @tap="switchWeekBy(-1)">‹</view>
+          <view class="wk-center" @tap="showWeekPicker = !showWeekPicker">
+            <text class="wk-title">第 {{ store.selectedWeek }} 周</text>
+            <view v-if="!isViewingCurrentWeek" class="wk-back-pill" @tap.stop="store.jumpToCurrentWeek()">
+              回本周
+            </view>
+            <text v-else class="wk-cur-tag">本周</text>
+          </view>
+          <view class="wk-arrow" @tap="switchWeekBy(1)">›</view>
+        </view>
+
+        <!-- Collapsible Horizontal Week Jumper -->
+        <scroll-view v-if="showWeekPicker" scroll-x class="wk-jumper" :show-scrollbar="false">
+          <view class="wk-jumper-inner">
             <view
               v-for="w in totalWeeksList"
               :key="w"
-              class="week-pill"
-              :class="{
-                active: w === store.selectedWeek,
-                todayWeek: w === store.currentSemesterWeekInfo.clampedWeek,
-              }"
-              @tap="selectWeek(w)"
+              class="wk-chip"
+              :class="{ active: w === store.selectedWeek }"
+              @tap="jumpWeek(w)"
             >
-              <text>第{{ w }}周</text>
+              <text>{{ w }}周</text>
             </view>
           </view>
         </scroll-view>
 
-        <view v-if="store.schedules.length > 1" class="schedule-switcher">
-          <text class="switcher-label">切换课表：</text>
-          <scroll-view scroll-x class="switcher-scroll" :show-scrollbar="false">
-            <view class="switcher-items">
-              <view
-                v-for="s in store.schedules"
-                :key="s.id"
-                class="switcher-chip"
-                :class="{ active: s.id === store.currentSchedule?.id }"
-                @tap="store.switchSchedule(s.id)"
-              >
-                <text>{{ s.name }}</text>
-              </view>
+        <!-- Minimal Calendar Card -->
+        <view class="week-card" :class="weekAnimClass">
+          <!-- Weekday Header -->
+          <view class="wk-head-row">
+            <view class="wk-rail-head">
+              <text class="wk-month">{{ headerMonth }}月</text>
             </view>
-          </scroll-view>
-        </view>
-      </view>
-
-      <!-- Sticky Weekday Header Row -->
-      <view class="weekday-header">
-        <view class="month-cell">
-          <text class="month-num">{{ headerMonth }}</text>
-          <text class="month-unit">月</text>
-        </view>
-        <view class="days-row">
-          <view
-            v-for="d in visibleWeekDates"
-            :key="d.dayOfWeek"
-            class="day-col-head"
-            :class="{ 'is-today': d.isToday }"
-          >
-            <text class="day-name">周{{ d.weekdayLabel }}</text>
-            <text class="day-date">{{ d.day }}日</text>
-          </view>
-        </view>
-      </view>
-    </view>
-
-    <!-- Scrollable Weekly Timetable Grid -->
-    <scroll-view
-      scroll-y
-      class="grid-scroll"
-      @touchstart="onGridTouchStart"
-      @touchend="onGridTouchEnd"
-    >
-      <view class="grid-body" :style="{ height: gridTotalHeight + 'rpx' }">
-        <!-- Left Time Rail -->
-        <view class="time-rail">
-          <view
-            v-for="slot in activeSlots"
-            :key="slot.section"
-            class="time-cell"
-            :style="{ height: rowHeightRpx + 'rpx' }"
-          >
-            <text class="sec-num">{{ slot.section }}</text>
-            <text v-if="theme.showTimeRail" class="sec-time">{{ slot.startTime }}</text>
-            <text v-if="theme.showTimeRail" class="sec-time muted">{{ slot.endTime }}</text>
-          </view>
-        </view>
-
-        <!-- Course Grid Area -->
-        <view class="columns-canvas">
-          <!-- Horizontal dashed guides -->
-          <view
-            v-for="slot in activeSlots"
-            :key="'line-' + slot.section"
-            class="grid-hline"
-            :style="{ top: (slot.section - 1) * rowHeightRpx + 'rpx' }"
-          />
-
-          <!-- Empty tap-to-add hint & Course Cards per day -->
-          <view
-            v-for="d in visibleWeekDates"
-            :key="'col-' + d.dayOfWeek"
-            class="day-column"
-            :style="{ width: dayColWidthPct }"
-          >
-            <view
-              v-for="cluster in clustersByDay[d.dayOfWeek] || []"
-              :key="cluster.primary.courseId + '-' + cluster.primary.sessionId"
-              class="course-card-wrap"
-              :style="getClusterBoxStyle(cluster)"
-              @tap="openClusterDetail(cluster)"
-            >
+            <view class="wk-days-head">
               <view
-                class="course-card"
-                :class="{
-                  'non-current': !cluster.primary.isCurrentWeek,
-                  'has-conflict': cluster.isConflict,
-                }"
-                :style="getCardVisualStyle(cluster.primary)"
+                v-for="d in visibleWeekDates"
+                :key="d.dayOfWeek"
+                class="wk-day-cell"
+                :class="{ today: d.isToday }"
               >
-                <view class="card-top-badges">
-                  <text v-if="!cluster.primary.isCurrentWeek" class="tag-nonweek">非本周</text>
-                  <text v-if="cluster.isConflict" class="tag-conflict">
-                    +{{ cluster.conflicts.length }}重课
-                  </text>
-                  <view v-if="cluster.primary.hasTodos" class="todo-dot" />
+                <text class="wk-d-name">{{ d.weekdayLabel }}</text>
+                <view class="wk-d-num-wrap">
+                  <text class="wk-d-num">{{ d.day }}</text>
                 </view>
-                <text class="card-title" :class="fontSizeClass">
-                  {{ cluster.primary.displayName }}
-                </text>
-                <text v-if="cluster.primary.room" class="card-room">
-                  @{{ cluster.primary.room }}
-                </text>
-                <text v-if="theme.showTeacher && cluster.primary.teacher" class="card-teacher">
-                  {{ cluster.primary.teacher }}
-                </text>
+              </view>
+            </view>
+          </view>
+
+          <!-- Timetable Body -->
+          <view class="wk-grid-body" :style="{ height: gridTotalHeight + 'rpx' }">
+            <view class="wk-time-rail">
+              <view
+                v-for="slot in activeSlots"
+                :key="slot.section"
+                class="wk-time-slot"
+                :style="{ height: rowHeightRpx + 'rpx' }"
+              >
+                <text class="wk-sec">{{ slot.section }}</text>
+                <text v-if="theme.showTimeRail" class="wk-st">{{ slot.startTime }}</text>
+              </view>
+            </view>
+
+            <view class="wk-cols">
+              <view
+                v-for="slot in activeSlots"
+                :key="'hl-' + slot.section"
+                class="wk-hline"
+                :style="{ top: (slot.section - 1) * rowHeightRpx + 'rpx' }"
+              />
+
+              <view
+                v-for="d in visibleWeekDates"
+                :key="'c-' + d.dayOfWeek"
+                class="wk-col"
+                :style="{ width: dayColWidthPct }"
+              >
+                <view
+                  v-for="cluster in clustersByDay[d.dayOfWeek] || []"
+                  :key="cluster.primary.courseId + '-' + cluster.primary.sessionId"
+                  class="wk-card-slot"
+                  :style="getClusterBoxStyle(cluster)"
+                  @tap="openClusterDetail(cluster)"
+                >
+                  <view
+                    class="wk-course-tile"
+                    :class="{
+                      'is-nonweek': !cluster.primary.isCurrentWeek,
+                      'is-ongoing': isClusterOngoing(cluster.primary),
+                    }"
+                    :style="getTileStyle(cluster.primary)"
+                  >
+                    <view
+                      class="tile-bar"
+                      :style="{ backgroundColor: cluster.primary.isCurrentWeek ? cluster.primary.color : '#AEAEB2' }"
+                    />
+                    <view class="tile-content">
+                      <text v-if="cluster.isConflict" class="tile-conflict">+{{ cluster.conflicts.length }}</text>
+                      <text class="tile-name">{{ cluster.primary.displayName }}</text>
+                      <text v-if="cluster.primary.room" class="tile-room">{{ cluster.primary.room }}</text>
+                    </view>
+                  </view>
+                </view>
               </view>
             </view>
           </view>
         </view>
       </view>
 
-      <!-- Bottom Quick Summary Card -->
-      <view class="week-footer-bar">
-        <text class="footer-stat">
-          本周 {{ weekStats.thisWeekSessions }} 节排课 · 共 {{ weekStats.totalCourses }} 门课 ·
-          {{ weekStats.totalCredits }} 学分 · 待办作业 {{ weekStats.pendingTodos }} 项
-        </text>
-        <text class="footer-tip">左右滑动可快速切换周次</text>
-      </view>
+      <view class="bottom-spacer" />
     </scroll-view>
 
-    <!-- ============ Course Detail & Notes/Homework Drawer ============ -->
-    <view v-if="activeCluster" class="modal-mask" @tap="activeCluster = null">
-      <view class="bottom-sheet" @tap.stop>
-        <view class="sheet-handle" />
+    <!-- ============ APPLE MINIMAL COURSE DETAIL SHEET ============ -->
+    <view v-if="activeCluster" class="sheet-mask" @tap="activeCluster = null">
+      <view class="apple-sheet" @tap.stop>
+        <view class="sheet-grabber" />
 
-        <!-- If overlapping conflict courses exist, show switcher tabs -->
-        <view v-if="activeClusterCards.length > 1" class="conflict-tabs">
+        <view v-if="activeClusterCards.length > 1" class="conflict-pills">
           <view
             v-for="card in activeClusterCards"
             :key="card.courseId + card.sessionId"
-            class="conflict-tab"
+            class="cpill"
             :class="{ active: selectedCard?.courseId === card.courseId }"
-            @tap="selectConflictCard(card)"
+            @tap="selectedCard = card"
           >
             <text>{{ card.displayName }}</text>
-            <text v-if="!card.isCurrentWeek" class="mini-tag">非本周</text>
           </view>
         </view>
 
-        <view v-if="selectedCourse && selectedCard" class="detail-body">
-          <view class="detail-header">
-            <view class="detail-color-bar" :style="{ backgroundColor: selectedCard.color }" />
-            <view class="detail-title-col">
-              <text class="detail-name">{{ selectedCourse.name }}</text>
-              <text class="detail-meta">
-                {{ selectedCourse.source === 'manual' ? '手动添加（同步保护）' : '教务同步课程' }}
+        <view v-if="selectedCourse && selectedCard" class="sheet-body">
+          <view class="sheet-head">
+            <view class="sheet-dot" :style="{ backgroundColor: selectedCard.color }" />
+            <view class="sheet-title-col">
+              <text class="sheet-title">{{ selectedCourse.name }}</text>
+              <text class="sheet-sub">
+                {{ selectedCourse.source === 'manual' ? '手动添加' : '教务同步' }}
                 {{ selectedCourse.credits ? ` · ${selectedCourse.credits} 学分` : '' }}
               </text>
             </view>
-            <view class="detail-actions-mini">
-              <text class="link-btn" @tap="goEditCourse(selectedCourse.id)">编辑</text>
-              <text class="link-btn danger" @tap="confirmDeleteCourse(selectedCourse.id)">删除</text>
-            </view>
+            <text class="sheet-link" @tap="goEditCourse(selectedCourse.id)">编辑</text>
           </view>
 
-          <!-- Sessions List -->
-          <view class="info-card">
-            <view
-              v-for="ses in selectedCourse.sessions"
-              :key="ses.id"
-              class="session-row"
-            >
-              <text class="ses-time">
-                周{{ weekdayNames[ses.dayOfWeek] }} 第{{ ses.startSection }}-{{ ses.endSection }}节
+          <view class="sheet-group">
+            <view v-for="ses in selectedCourse.sessions" :key="ses.id" class="ses-line">
+              <text class="ses-main">
+                周{{ weekdayNames[ses.dayOfWeek] }} 第{{ ses.startSection }}-{{ ses.endSection }}节 · {{ formatWeeksText(ses.weeks) }}
               </text>
-              <text class="ses-weeks">{{ formatWeeksText(ses.weeks) }}</text>
-              <text class="ses-room">📍 {{ ses.room || '待定教室' }}</text>
-              <text v-if="ses.teacher" class="ses-teacher">👤 {{ ses.teacher }}</text>
+              <text class="ses-sub">📍 {{ ses.room || '待定教室' }} {{ ses.teacher ? `· ${ses.teacher}` : '' }}</text>
             </view>
           </view>
 
-          <!-- Custom Color Picker (Preserved Across Syncs!) -->
-          <view class="section-row-block">
-            <text class="block-label">课程专属配色（同步教务时自动保留）</text>
-            <view class="color-swatches">
-              <view
-                v-for="col in activePaletteColors"
-                :key="col"
-                class="swatch"
-                :class="{ selected: (selectedCourse.customColor || selectedCard.color) === col }"
-                :style="{ backgroundColor: col }"
-                @tap="setCourseColor(selectedCourse.id, col)"
-              />
-            </view>
-          </view>
-
-          <!-- Per-Course Reminder Lead Time -->
-          <view class="section-row-block">
-            <text class="block-label">课前独立提醒提前量</text>
-            <view class="lead-chips">
-              <view
-                v-for="opt in leadTimeOptions"
-                :key="String(opt.value)"
-                class="lead-chip"
-                :class="{
-                  active:
-                    (selectedCourse.customReminderMinutes ?? null) === opt.value,
-                }"
-                @tap="setCourseReminder(selectedCourse.id, opt.value)"
-              >
-                <text>{{ opt.label }}</text>
-              </view>
-            </view>
-          </view>
-
-          <!-- Personal Notes -->
-          <view class="section-row-block">
-            <text class="block-label">课程随堂笔记（无损保留）</text>
-            <textarea
-              class="note-input"
-              :value="selectedCourse.customNote"
-              placeholder="记录作业要求、签到方式、考试重点..."
-              @blur="onNoteBlur(selectedCourse.id, $event)"
+          <view class="color-row">
+            <view
+              v-for="col in activePaletteColors.slice(0, 8)"
+              :key="col"
+              class="color-dot"
+              :class="{ active: (selectedCourse.customColor || selectedCard.color) === col }"
+              :style="{ backgroundColor: col }"
+              @tap="setCourseColor(selectedCourse.id, col)"
             />
           </view>
 
-          <!-- Homework DDL Todos -->
-          <view class="section-row-block">
-            <text class="block-label">作业与待办清单 ({{ selectedCourse.todos.length }})</text>
-            <view class="todo-add-row">
-              <input
-                v-model="newTodoTitle"
-                class="todo-input"
-                placeholder="输入作业内容，如：周五交实验报告"
-                confirm-type="done"
-                @confirm="addTodoForSelected"
-              />
-              <view class="todo-add-btn" @tap="addTodoForSelected">添加</view>
-            </view>
-            <view
-              v-for="todo in selectedCourse.todos"
-              :key="todo.id"
-              class="todo-item"
-            >
-              <view
-                class="todo-check"
-                :class="{ checked: todo.completed }"
-                @tap="store.toggleCourseTodo(selectedCourse.id, todo.id)"
-              >
-                <text v-if="todo.completed">✓</text>
-              </view>
-              <text
-                class="todo-text"
-                :class="{ done: todo.completed }"
-                @tap="store.toggleCourseTodo(selectedCourse.id, todo.id)"
-              >
-                {{ todo.title }}
-              </text>
-              <text class="todo-del" @tap="store.deleteCourseTodo(selectedCourse.id, todo.id)">
-                ×
-              </text>
-            </view>
-          </view>
+          <textarea
+            class="sheet-note"
+            :value="selectedCourse.customNote"
+            placeholder="记一句课程备注（同步教务时自动保留）"
+            @blur="onNoteBlur(selectedCourse.id, $event)"
+          />
 
-          <!-- Calendar Action -->
-          <view class="detail-footer-btns">
-            <view class="btn-secondary" @tap="syncSelectedToPhoneCalendar">
-              📅 写入手机系统日历
-            </view>
-            <view class="btn-primary-sm" @tap="activeCluster = null">完成</view>
+          <view class="sheet-actions">
+            <view class="act-secondary" @tap="syncSelectedToPhoneCalendar">写入系统日历</view>
+            <view class="act-danger" @tap="confirmDeleteCourse(selectedCourse.id)">删除</view>
           </view>
         </view>
       </view>
     </view>
 
-    <!-- ============ One-Click Sync & Smart Diff Modal ============ -->
-    <view v-if="showSyncModal" class="modal-mask" @tap="closeSyncModal">
-      <view class="bottom-sheet sync-sheet" @tap.stop>
-        <view class="sheet-handle" />
-        <view class="sync-head">
-          <text class="sync-title">🔄 一键更新教务课表</text>
-          <text class="sync-close" @tap="closeSyncModal">关闭</text>
-        </view>
+    <!-- ============ APPLE QUICK SYNC & DIFF SHEET ============ -->
+    <view v-if="showSyncSheet" class="sheet-mask" @tap="closeSyncSheet">
+      <view class="apple-sheet" @tap.stop>
+        <view class="sheet-grabber" />
 
-        <!-- Step A: Choose Sync Action if no pending diff yet -->
-        <view v-if="!store.pendingSync" class="sync-launch-panel">
-          <view class="bound-school-card">
-            <text class="bs-label">当前已绑定学校</text>
-            <text class="bs-name">{{ boundSchoolLabel }}</text>
-            <text class="bs-meta">
-              适配器：{{ boundSystemLabel }} · 上次同步：{{ lastSyncText }}
-            </text>
+        <!-- Pending Diff Confirmation View -->
+        <view v-if="store.pendingSync" class="sheet-body">
+          <text class="sheet-title">发现教务课表更新</text>
+          <text class="sheet-sub">{{ store.pendingSync.message }}</text>
+
+          <view class="diff-pills">
+            <text class="dp g">新增 {{ store.pendingSync.diff.added.length }}</text>
+            <text class="dp a">变更 {{ store.pendingSync.diff.modified.length }}</text>
+            <text class="dp r">停课 {{ store.pendingSync.diff.removed.length }}</text>
           </view>
 
-          <view class="sync-option-btn primary" @tap="runQuickAcademicSync">
-            <view class="opt-main">
-              <text class="opt-title">⚡ 立即一键检测教务最新课表</text>
-              <text class="opt-desc">
-                智能比对教室调整 / 调停课 / 新增课程，100% 保留您的笔记与自定义配色
-              </text>
-            </view>
-            <text class="opt-arrow">→</text>
-          </view>
-
-          <view class="sync-option-btn" @tap="goWebViewOrImport">
-            <view class="opt-main">
-              <text class="opt-title">🌐 打开学校教务网直连同步 / 切换学校</text>
-              <text class="opt-desc">
-                支持全国高校正方/强智/树维/金智/青果/URP 及中小学表格导入
-              </text>
-            </view>
-            <text class="opt-arrow">→</text>
-          </view>
-
-          <view class="sync-note-box">
-            <text class="sync-note-text">
-              安全承诺：教务会话仅在本地加密使用；遇到图形验证码或二次认证时自动弹出交互窗口由您本人完成验证，绝不上传密码。
-            </text>
-          </view>
-        </view>
-
-        <!-- Step B: Smart Diff Preview & Lossless Merge Confirmation -->
-        <scroll-view v-else scroll-y class="diff-scroll">
-          <view class="diff-banner">
-            <text class="diff-banner-title">{{ store.pendingSync.message }}</text>
-            <view class="diff-counts">
-              <text class="cnt added">新增 {{ store.pendingSync.diff.added.length }}</text>
-              <text class="cnt modified">变更 {{ store.pendingSync.diff.modified.length }}</text>
-              <text class="cnt removed">停课 {{ store.pendingSync.diff.removed.length }}</text>
-              <text class="cnt kept">未变 {{ store.pendingSync.diff.unchangedCount }}</text>
-            </view>
-          </view>
-
-          <!-- Lossless Protection Shield -->
-          <view class="shield-box">
-            <text class="shield-text">
-              🛡️ 无损保护已开启：保留 {{ store.pendingSync.diff.preservedNotesCount }} 门课程的个人笔记/作业，以及 {{ store.pendingSync.diff.preservedManualCoursesCount }} 门手动添加课程。
-            </text>
-          </view>
-
-          <view v-if="!store.pendingSync.diff.hasChanges" class="no-diff-box">
-            <text class="no-diff-text">🎉 您的课表与教务系统完全一致，暂无排课变动！</text>
-          </view>
-
-          <!-- Modified Courses -->
-          <view v-if="store.pendingSync.diff.modified.length > 0" class="diff-group">
-            <text class="diff-group-title amber">📝 排课变更 ({{ store.pendingSync.diff.modified.length }})</text>
+          <scroll-view scroll-y class="diff-mini-list">
             <view
               v-for="item in store.pendingSync.diff.modified"
               :key="item.fingerprint"
-              class="diff-item modified"
+              class="diff-row amber"
             >
-              <text class="di-name">{{ item.courseName }}</text>
-              <view v-for="ch in item.changes" :key="ch.field" class="di-change-row">
-                <text class="di-field">{{ ch.label }}：</text>
-                <text class="di-before">{{ ch.before }}</text>
-                <text class="di-arrow">→</text>
-                <text class="di-after">{{ ch.after }}</text>
-              </view>
-              <text v-if="item.preservedCustomFields" class="di-shield">
-                ✓ 已保留您的个人备注/配色/作业
-              </text>
+              <text class="dr-title">{{ item.courseName }}</text>
+              <text class="dr-sub">{{ item.summary }}</text>
             </view>
-          </view>
-
-          <!-- Added Courses -->
-          <view v-if="store.pendingSync.diff.added.length > 0" class="diff-group">
-            <text class="diff-group-title green">✨ 新增课程 ({{ store.pendingSync.diff.added.length }})</text>
             <view
               v-for="item in store.pendingSync.diff.added"
               :key="item.fingerprint"
-              class="diff-item added"
+              class="diff-row green"
             >
-              <text class="di-name">{{ item.courseName }}</text>
-              <text class="di-summary">{{ item.summary }}</text>
+              <text class="dr-title">+ {{ item.courseName }}</text>
+              <text class="dr-sub">{{ item.summary }}</text>
             </view>
-          </view>
-
-          <!-- Removed Courses -->
-          <view v-if="store.pendingSync.diff.removed.length > 0" class="diff-group">
-            <text class="diff-group-title red">⚠️ 教务停课/移除 ({{ store.pendingSync.diff.removed.length }})</text>
             <view
               v-for="item in store.pendingSync.diff.removed"
               :key="item.fingerprint"
-              class="diff-item removed"
+              class="diff-row red"
             >
-              <text class="di-name">{{ item.courseName }}</text>
-              <text class="di-summary">{{ item.summary }}</text>
+              <text class="dr-title">- {{ item.courseName }}</text>
+              <text class="dr-sub">{{ item.summary }}</text>
             </view>
+          </scroll-view>
+
+          <text class="shield-hint">
+            已自动保护您的个人备注、配色及手动添加的课程
+          </text>
+
+          <view class="sheet-actions">
+            <view class="act-secondary" @tap="store.clearPendingSync()">取消</view>
+            <view class="act-primary" @tap="confirmCommitSync">确认应用到课表</view>
+          </view>
+        </view>
+
+        <!-- Quick Sync Launch View -->
+        <view v-else class="sheet-body">
+          <text class="sheet-title">同步教务课表</text>
+          <text class="sheet-sub">
+            {{ boundSchoolName }}
+          </text>
+
+          <view class="big-sync-cta" @tap="launchFastRepeatSync">
+            <view class="cta-col">
+              <text class="cta-title">⚡ 快捷同步 · {{ boundSchoolShort }}</text>
+              <text class="cta-sub">
+                {{ hasSavedUrl ? '直达上次识别的课表网址，一键对比并无损更新' : '打开学校教务页，进入课表后一键自适应识别' }}
+              </text>
+            </view>
+            <text class="cta-arrow">→</text>
           </view>
 
-          <!-- Merge Policy Switches -->
-          <view class="merge-switches">
-            <view class="switch-row">
-              <text class="sw-label">保留我手动添加的课程</text>
-              <switch
-                :checked="mergePreserveManual"
-                color="#3B7BFF"
-                @change="onTogglePreserveManual"
-              />
-            </view>
-            <view class="switch-row">
-              <text class="sw-label">同步移除教务已停课的课程</text>
-              <switch
-                :checked="mergeApplyRemoved"
-                color="#3B7BFF"
-                @change="onToggleApplyRemoved"
-              />
-            </view>
+          <view class="quick-links">
+            <view class="qlink" @tap="goCustomUrlSync">🌐 输入新学校教务网址</view>
+            <view class="qlink" @tap="runInstantDemoDiff">✨ 演练一键调课对比</view>
           </view>
-
-          <view class="diff-footer">
-            <view class="btn-secondary" @tap="store.clearPendingSync()">取消</view>
-            <view class="btn-primary" @tap="confirmCommitSync">确认无损更新课表</view>
-          </view>
-        </scroll-view>
+        </view>
       </view>
     </view>
   </view>
 </template>
 
 <script setup lang="ts">
-import { computed, ref } from 'vue';
-import { onShareAppMessage } from '@dcloudio/uni-app';
+import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { onShareAppMessage, onShow } from '@dcloudio/uni-app';
 import {
   buildWeeklyGrid,
   COLOR_PALETTES,
   formatWeeks,
   getActiveTimeSlots,
   getDatesForWeek,
-  getScheduleStats,
-  SYSTEM_TYPE_LABELS,
+  getLiveClassStatus,
   type GridCourseCard,
   type GridSlotCluster,
 } from '@qingke/core';
@@ -504,31 +489,59 @@ import { useAppStore } from '../../stores/app';
 import { addClassToNativeCalendar, getNextOccurrenceDateForSession } from '../../utils/platform';
 
 const store = useAppStore();
-const showWeekBar = ref(false);
-const showSyncModal = ref(false);
+const viewMode = ref<'today' | 'week'>('today');
+const showWeekPicker = ref(false);
+const showSyncSheet = ref(false);
 const activeCluster = ref<GridSlotCluster | null>(null);
 const selectedCard = ref<GridCourseCard | null>(null);
-const newTodoTitle = ref('');
-const mergePreserveManual = ref(true);
-const mergeApplyRemoved = ref(true);
+const weekAnimClass = ref('');
+const nowTick = ref(new Date());
 
-const rowHeightRpx = 112;
+let clockTimer: ReturnType<typeof setInterval> | null = null;
+
+onMounted(() => {
+  clockTimer = setInterval(() => {
+    nowTick.value = new Date();
+  }, 1000);
+});
+
+onShow(() => {
+  nowTick.value = new Date();
+  if (store.pendingSync) {
+    showSyncSheet.value = true;
+  }
+});
+
+onUnmounted(() => {
+  if (clockTimer) clearInterval(clockTimer);
+});
+
+const rowHeightRpx = 104;
 const weekdayNames = ['', '一', '二', '三', '四', '五', '六', '日'];
-const leadTimeOptions = [
-  { label: '跟随全局', value: null as number | null },
-  { label: '提前5分', value: 5 },
-  { label: '提前10分', value: 10 },
-  { label: '提前15分', value: 15 },
-  { label: '提前20分', value: 20 },
-  { label: '提前30分', value: 30 },
-];
-
 const theme = computed(() => store.preferences.theme);
 const scheduleName = computed(() => store.currentSchedule?.name || '轻课表');
 const activePaletteColors = computed(
   () => COLOR_PALETTES[theme.value.paletteId]?.colors || COLOR_PALETTES.morandi.colors
 );
-const fontSizeClass = computed(() => `fs-${theme.value.fontSize}`);
+
+const live = computed(() => {
+  const sch = store.currentSchedule;
+  if (!sch) {
+    return {
+      mode: 'no-class-today' as const,
+      nowTimeText: '00:00',
+      nowSecondsText: '00',
+      dateText: '',
+      weekNumber: 1,
+      weekLabel: '第 1 周',
+      activeClass: null,
+      nextClass: null,
+      todayClasses: [],
+      tomorrowFirst: null,
+    };
+  }
+  return getLiveClassStatus(sch, theme.value.paletteId, nowTick.value);
+});
 
 const isViewingCurrentWeek = computed(
   () => store.selectedWeek === store.currentSemesterWeekInfo.clampedWeek
@@ -544,7 +557,7 @@ const activeSlots = computed(() => {
   return sch ? getActiveTimeSlots(sch) : [];
 });
 
-const gridTotalHeight = computed(() => Math.max(10, activeSlots.value.length) * rowHeightRpx + 20);
+const gridTotalHeight = computed(() => Math.max(10, activeSlots.value.length) * rowHeightRpx + 12);
 
 const weekDates = computed(() => {
   const sch = store.currentSchedule;
@@ -557,30 +570,7 @@ const visibleWeekDates = computed(() =>
 );
 
 const dayColWidthPct = computed(() => `${(100 / Math.max(1, visibleWeekDates.value.length)).toFixed(4)}%`);
-
-const headerMonth = computed(() => weekDates.value[0]?.month || new Date().getMonth() + 1);
-const currentMonthLabel = computed(() => {
-  const dt = new Date();
-  return `${dt.getFullYear()}年${dt.getMonth() + 1}月${dt.getDate()}日`;
-});
-
-const boundSchoolLabel = computed(
-  () => store.currentSchedule?.schoolBinding?.schoolName || '未绑定学校 · 点击绑定全国任意教务系统'
-);
-
-const boundSystemLabel = computed(() => {
-  const st = store.currentSchedule?.schoolBinding?.systemType;
-  return st ? SYSTEM_TYPE_LABELS[st] : '自动识别';
-});
-
-const lastSyncText = computed(() => {
-  const ts = store.currentSchedule?.schoolBinding?.lastSyncedAt;
-  if (!ts) return '点击一键同步';
-  const dt = new Date(ts);
-  return `${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')} ${String(
-    dt.getHours()
-  ).padStart(2, '0')}:${String(dt.getMinutes()).padStart(2, '0')} 已同步`;
-});
+const headerMonth = computed(() => weekDates.value[0]?.month || nowTick.value.getMonth() + 1);
 
 const weeklyClusters = computed(() => {
   const sch = store.currentSchedule;
@@ -600,16 +590,9 @@ const clustersByDay = computed(() => {
   return map;
 });
 
-const weekStats = computed(() => {
-  const sch = store.currentSchedule;
-  if (!sch) return { totalCourses: 0, totalCredits: 0, thisWeekSessions: 0, pendingTodos: 0 };
-  return getScheduleStats(sch, store.selectedWeek);
-});
-
-const activeClusterCards = computed(() => {
-  if (!activeCluster.value) return [];
-  return [activeCluster.value.primary, ...activeCluster.value.conflicts];
-});
+const activeClusterCards = computed(() =>
+  activeCluster.value ? [activeCluster.value.primary, ...activeCluster.value.conflicts] : []
+);
 
 const selectedCourse = computed(() => {
   const cid = selectedCard.value?.courseId;
@@ -617,97 +600,169 @@ const selectedCourse = computed(() => {
   return store.currentSchedule.courses.find((c) => c.id === cid) || null;
 });
 
-function getClusterBoxStyle(cluster: GridSlotCluster) {
-  const top = (cluster.startSection - 1) * rowHeightRpx + 4;
-  const span = Math.max(1, cluster.endSection - cluster.startSection + 1);
-  const height = span * rowHeightRpx - 8;
-  return {
-    top: `${top}rpx`,
-    height: `${height}rpx`,
-  };
-}
+const hasSavedUrl = computed(() =>
+  Boolean(
+    store.currentSchedule?.schoolBinding?.lastScheduleUrl ||
+      store.currentSchedule?.schoolBinding?.portalUrl
+  )
+);
 
-function getCardVisualStyle(card: GridCourseCard) {
-  const radius = `${theme.value.cardRadius}px`;
-  if (!card.isCurrentWeek) {
-    return {
-      borderRadius: radius,
-      opacity: '0.68',
-    };
-  }
-  return {
-    backgroundColor: card.color,
-    borderRadius: radius,
-    opacity: String(theme.value.cardOpacity),
-  };
-}
+const boundSchoolName = computed(
+  () => store.currentSchedule?.schoolBinding?.schoolName || '尚未绑定学校，支持输入全国任意学校网址'
+);
 
-function selectWeek(w: number) {
-  store.setSelectedWeek(w);
-  showWeekBar.value = false;
-}
+const boundSchoolShort = computed(() => {
+  const full = store.currentSchedule?.schoolBinding?.schoolName || '输入学校网址';
+  return full.replace(/（.*?）|\(.*?\)/g, '').slice(0, 12);
+});
 
-// Swipe left/right to switch week
-let touchStartX = 0;
-let touchStartY = 0;
-function onGridTouchStart(e: { touches?: Array<{ clientX: number; clientY: number }> }) {
-  const t = e.touches?.[0];
-  if (!t) return;
-  touchStartX = t.clientX;
-  touchStartY = t.clientY;
-}
-function onGridTouchEnd(e: { changedTouches?: Array<{ clientX: number; clientY: number }> }) {
-  const t = e.changedTouches?.[0];
-  if (!t) return;
-  const dx = t.clientX - touchStartX;
-  const dy = t.clientY - touchStartY;
-  if (Math.abs(dx) > 65 && Math.abs(dx) > Math.abs(dy) * 1.5) {
-    if (dx < 0) store.setSelectedWeek(store.selectedWeek + 1);
-    else store.setSelectedWeek(store.selectedWeek - 1);
-  }
-}
-
-function openClusterDetail(cluster: GridSlotCluster) {
-  activeCluster.value = cluster;
-  selectedCard.value = cluster.primary;
-  newTodoTitle.value = '';
-}
-
-function selectConflictCard(card: GridCourseCard) {
-  selectedCard.value = card;
+function formatCountdown(mins: number): string {
+  if (mins <= 1) return '1 分钟';
+  if (mins < 60) return `${mins} 分钟`;
+  const h = Math.floor(mins / 60);
+  const m = mins % 60;
+  return m > 0 ? `${h} 小时 ${m} 分` : `${h} 小时`;
 }
 
 function formatWeeksText(weeks: number[]) {
   return formatWeeks(weeks);
 }
 
-function setCourseColor(courseId: string, color: string) {
-  store.updateCoursePersonalFields(courseId, { customColor: color });
-  if (selectedCard.value && selectedCard.value.courseId === courseId) {
-    selectedCard.value = { ...selectedCard.value, color };
-  }
-  uni.showToast({ title: '已保存课程配色', icon: 'none' });
+function isClusterOngoing(card: GridCourseCard): boolean {
+  if (!isViewingCurrentWeek.value || !live.value.activeClass) return false;
+  return (
+    live.value.activeClass.courseId === card.courseId &&
+    live.value.activeClass.sessionId === card.sessionId
+  );
 }
 
-function setCourseReminder(courseId: string, minutes: number | null) {
-  store.updateCoursePersonalFields(courseId, { customReminderMinutes: minutes });
-  uni.showToast({
-    title: minutes === null ? '已恢复跟随全局提醒' : `已设为课前 ${minutes} 分钟提醒`,
-    icon: 'none',
-  });
+function getClusterBoxStyle(cluster: GridSlotCluster) {
+  const top = (cluster.startSection - 1) * rowHeightRpx + 4;
+  const span = Math.max(1, cluster.endSection - cluster.startSection + 1);
+  return {
+    top: `${top}rpx`,
+    height: `${span * rowHeightRpx - 8}rpx`,
+  };
+}
+
+function getTileStyle(card: GridCourseCard) {
+  if (!card.isCurrentWeek) {
+    return {
+      backgroundColor: theme.value.darkMode ? 'rgba(142,142,147,0.16)' : 'rgba(142,142,147,0.12)',
+      borderRadius: `${theme.value.cardRadius}px`,
+    };
+  }
+  return {
+    backgroundColor: hexToRgba(card.color, theme.value.darkMode ? 0.24 : 0.14),
+    borderRadius: `${theme.value.cardRadius}px`,
+  };
+}
+
+function hexToRgba(hex: string, alpha: number): string {
+  const clean = hex.replace('#', '');
+  if (clean.length !== 6) return `rgba(0, 113, 227, ${alpha})`;
+  const r = parseInt(clean.slice(0, 2), 16);
+  const g = parseInt(clean.slice(2, 4), 16);
+  const b = parseInt(clean.slice(4, 6), 16);
+  return `rgba(${r}, ${g}, ${b}, ${alpha})`;
+}
+
+function triggerWeekAnim(dir: 'left' | 'right') {
+  weekAnimClass.value = dir === 'left' ? 'slide-left' : 'slide-right';
+  setTimeout(() => {
+    weekAnimClass.value = '';
+  }, 280);
+}
+
+function switchWeekBy(delta: number) {
+  store.setSelectedWeek(store.selectedWeek + delta);
+  triggerWeekAnim(delta > 0 ? 'left' : 'right');
+}
+
+function jumpWeek(w: number) {
+  const dir = w >= store.selectedWeek ? 'left' : 'right';
+  store.setSelectedWeek(w);
+  showWeekPicker.value = false;
+  triggerWeekAnim(dir);
+}
+
+let touchStartX = 0;
+let touchStartY = 0;
+function onGridTouchStart(e: unknown) {
+  const t = (e as { touches?: ArrayLike<{ clientX: number; clientY: number }> })?.touches?.[0];
+  if (!t) return;
+  touchStartX = t.clientX;
+  touchStartY = t.clientY;
+}
+function onGridTouchEnd(e: unknown) {
+  const t = (e as { changedTouches?: ArrayLike<{ clientX: number; clientY: number }> })?.changedTouches?.[0];
+  if (!t) return;
+  const dx = t.clientX - touchStartX;
+  const dy = t.clientY - touchStartY;
+  if (Math.abs(dx) > 60 && Math.abs(dx) > Math.abs(dy) * 1.4) {
+    switchWeekBy(dx < 0 ? 1 : -1);
+  }
+}
+
+function openClusterDetail(cluster: GridSlotCluster) {
+  activeCluster.value = cluster;
+  selectedCard.value = cluster.primary;
+}
+
+function openCourseById(courseId: string, sessionId: string) {
+  const match = weeklyClusters.value.find(
+    (c) =>
+      c.primary.courseId === courseId ||
+      c.conflicts.some((x) => x.courseId === courseId && x.sessionId === sessionId)
+  );
+  if (match) {
+    openClusterDetail(match);
+    return;
+  }
+  // Fallback construct card directly from store
+  const crs = store.currentSchedule?.courses.find((c) => c.id === courseId);
+  const ses = crs?.sessions.find((s) => s.id === sessionId) || crs?.sessions[0];
+  if (!crs || !ses) return;
+  const card: GridCourseCard = {
+    courseId: crs.id,
+    sessionId: ses.id,
+    courseName: crs.name,
+    displayName: crs.customNickname || crs.name,
+    room: ses.room,
+    teacher: ses.teacher,
+    dayOfWeek: ses.dayOfWeek,
+    startSection: ses.startSection,
+    endSection: ses.endSection,
+    span: Math.max(1, ses.endSection - ses.startSection + 1),
+    color: crs.customColor || activePaletteColors.value[0],
+    isCurrentWeek: true,
+    weeksText: formatWeeks(ses.weeks),
+    hasTodos: crs.todos.length > 0,
+    hasNote: Boolean(crs.customNote),
+    source: crs.source,
+  };
+  activeCluster.value = {
+    dayOfWeek: ses.dayOfWeek,
+    startSection: ses.startSection,
+    endSection: ses.endSection,
+    primary: card,
+    conflicts: [],
+    isConflict: false,
+  };
+  selectedCard.value = card;
+}
+
+function setCourseColor(courseId: string, color: string) {
+  store.updateCoursePersonalFields(courseId, { customColor: color });
+  if (selectedCard.value) selectedCard.value = { ...selectedCard.value, color };
 }
 
 function onNoteBlur(courseId: string, e: unknown) {
-  const val = (e as { detail?: { value?: string }; target?: { value?: string } })?.detail?.value
-    ?? (e as { target?: { value?: string } })?.target?.value
-    ?? '';
+  const val =
+    (e as { detail?: { value?: string }; target?: { value?: string } })?.detail?.value ??
+    (e as { target?: { value?: string } })?.target?.value ??
+    '';
   store.updateCoursePersonalFields(courseId, { customNote: String(val) });
-}
-
-function addTodoForSelected() {
-  if (!selectedCourse.value || !newTodoTitle.value.trim()) return;
-  store.addCourseTodo(selectedCourse.value.id, newTodoTitle.value);
-  newTodoTitle.value = '';
 }
 
 function syncSelectedToPhoneCalendar() {
@@ -724,7 +779,7 @@ function syncSelectedToPhoneCalendar() {
   addClassToNativeCalendar({
     title: crs.customNickname || crs.name,
     location: firstSes.room || '待定教室',
-    description: `教师：${firstSes.teacher || '未知'} | ${crs.customNote || '轻课表同步'}`,
+    description: `教师：${firstSes.teacher || '未知'} ${crs.customNote || ''}`,
     dateStr: next.dateStr,
     startTime: sSlot?.startTime || next.startTime,
     endTime: eSlot?.endTime || next.endTime,
@@ -744,61 +799,54 @@ function goEditCourse(courseId: string) {
 function confirmDeleteCourse(courseId: string) {
   uni.showModal({
     title: '删除课程',
-    content: '确定要从当前课表删除该课程及其随堂作业吗？',
-    confirmColor: '#E11D48',
+    content: '确定删除该课程吗？',
+    confirmColor: '#FF3B30',
     success: (res) => {
       if (res.confirm) {
         store.deleteCourse(courseId);
         activeCluster.value = null;
-        uni.showToast({ title: '已删除', icon: 'success' });
       }
     },
   });
 }
 
-// === One-Click Sync Modal ===
-function openOneClickSyncModal() {
-  showSyncModal.value = true;
+// === Quick Sync ===
+function openQuickSync() {
+  showSyncSheet.value = true;
 }
 
-function closeSyncModal() {
-  showSyncModal.value = false;
+function closeSyncSheet() {
+  showSyncSheet.value = false;
   store.clearPendingSync();
 }
 
-async function runQuickAcademicSync() {
-  try {
-    await store.previewOneClickSync({ mode: 'simulate-update' });
-  } catch (err) {
-    uni.showToast({
-      title: err instanceof Error ? err.message : '同步失败',
-      icon: 'none',
-    });
-  }
-}
-
-function goWebViewOrImport() {
-  showSyncModal.value = false;
-  // #ifdef APP-PLUS
+function launchFastRepeatSync() {
   const binding = store.currentSchedule?.schoolBinding;
-  if (binding?.portalUrl) {
+  const targetUrl = binding?.lastScheduleUrl || binding?.portalUrl || '';
+  showSyncSheet.value = false;
+
+  if (targetUrl) {
     uni.navigateTo({
-      url: `/pages/webview-sync/index?url=${encodeURIComponent(binding.portalUrl)}&system=${binding.systemType}&school=${encodeURIComponent(binding.schoolName)}`,
+      url: `/pages/webview-sync/index?url=${encodeURIComponent(targetUrl)}&school=${encodeURIComponent(
+        binding?.schoolName || ''
+      )}&system=${binding?.systemType || 'generic-table'}&fast=1`,
     });
     return;
   }
-  // #endif
   uni.switchTab({ url: '/pages/import/index' });
 }
 
-function onTogglePreserveManual(e: unknown) {
-  const detail = (e as { detail?: { value?: boolean } })?.detail;
-  mergePreserveManual.value = Boolean(detail?.value);
+function goCustomUrlSync() {
+  showSyncSheet.value = false;
+  uni.switchTab({ url: '/pages/import/index' });
 }
 
-function onToggleApplyRemoved(e: unknown) {
-  const detail = (e as { detail?: { value?: boolean } })?.detail;
-  mergeApplyRemoved.value = Boolean(detail?.value);
+async function runInstantDemoDiff() {
+  try {
+    await store.previewOneClickSync({ mode: 'simulate-update' });
+  } catch (err) {
+    uni.showToast({ title: err instanceof Error ? err.message : '同步失败', icon: 'none' });
+  }
 }
 
 async function confirmCommitSync() {
@@ -806,76 +854,91 @@ async function confirmCommitSync() {
     const diff = await store.commitPendingSync({
       applyAdded: true,
       applyModified: true,
-      applyRemoved: mergeApplyRemoved.value,
-      preserveManualCourses: mergePreserveManual.value,
+      applyRemoved: true,
+      preserveManualCourses: true,
     });
-    showSyncModal.value = false;
+    showSyncSheet.value = false;
     uni.showToast({
       title: diff.hasChanges
-        ? `同步成功：+${diff.added.length} 变${diff.modified.length}`
+        ? `已无损更新：+${diff.added.length} 变${diff.modified.length}`
         : '课表已是最新',
       icon: 'success',
-      duration: 2400,
     });
   } catch (err) {
-    uni.showToast({ title: err instanceof Error ? err.message : '合并失败', icon: 'none' });
+    uni.showToast({ title: err instanceof Error ? err.message : '更新失败', icon: 'none' });
   }
 }
 
-// WeChat Mini Program Native Share Card
 onShareAppMessage(() => ({
-  title: `我正在用轻课表看「${scheduleName.value}」，点击一起同步课表！`,
+  title: `轻课表 · ${scheduleName.value}`,
   path: '/pages/index/index',
 }));
 </script>
 
 <style lang="scss" scoped>
-.page-root {
+.apple-page {
+  min-height: 100vh;
+  height: 100vh;
   display: flex;
   flex-direction: column;
-  height: 100vh;
-  background: #f5f7fb;
+  background: #f5f5f7;
+  color: #1d1d1f;
   position: relative;
   overflow: hidden;
 
   &.is-dark {
-    background: #0f172a;
-    color: #f1f5f9;
+    background: #000000;
+    color: #f5f5f7;
 
-    .top-header {
-      background: rgba(15, 23, 42, 0.92);
-      border-bottom-color: #1e293b;
+    .nav-bar {
+      background: rgba(0, 0, 0, 0.78);
     }
-    .week-title,
-    .day-name,
-    .sec-num,
-    .detail-name,
-    .sync-title {
-      color: #f8fafc;
+    .nav-date,
+    .hero-course,
+    .clock-hm,
+    .tc-start,
+    .tc-title,
+    .wk-title,
+    .wk-d-num,
+    .tile-name,
+    .sheet-title {
+      color: #f5f5f7;
     }
-    .school-strip {
-      background: #1e293b;
+    .live-hero,
+    .today-card,
+    .week-card,
+    .empty-apple-card,
+    .apple-sheet {
+      background: #1c1c1e;
+      box-shadow: 0 12rpx 36rpx rgba(0, 0, 0, 0.45);
     }
-    .bottom-sheet {
-      background: #1e293b;
-      color: #f1f5f9;
+    .glass-pill,
+    .glass-circle,
+    .meta-chip,
+    .apple-segmented,
+    .sheet-group,
+    .sheet-note,
+    .qlink,
+    .act-secondary {
+      background: #2c2c2e;
+      color: #f5f5f7;
     }
-    .info-card,
-    .bound-school-card,
-    .sync-option-btn {
-      background: #0f172a;
-      border-color: #334155;
+    .seg-thumb {
+      background: #3a3a3c;
     }
-    .note-input,
-    .todo-input {
-      background: #0f172a;
-      color: #f8fafc;
-      border-color: #334155;
+    .seg-btn.active {
+      color: #ffffff;
+    }
+    .wk-hline {
+      border-top-color: rgba(255, 255, 255, 0.08);
+    }
+    .tile-room {
+      color: rgba(245, 245, 247, 0.72);
     }
   }
 }
 
-.wallpaper-img {
+.wallpaper-bg {
   position: fixed;
   inset: 0;
   width: 100%;
@@ -883,1029 +946,1163 @@ onShareAppMessage(() => ({
   z-index: 0;
 }
 
-.wallpaper-mask {
+.wallpaper-scrim {
   position: fixed;
   inset: 0;
-  background: rgba(255, 255, 255, 0.35);
+  background: rgba(245, 245, 247, 0.55);
   z-index: 0;
 }
 
-.top-header {
+/* ============ Top Minimal Nav ============ */
+.nav-bar {
   position: relative;
   z-index: 10;
-  background: rgba(255, 255, 255, 0.94);
-  backdrop-filter: blur(12px);
-  padding-top: calc(var(--status-bar-height) + 14rpx);
-  border-bottom: 1rpx solid #e6ecf5;
-}
-
-.header-row-1 {
+  padding: calc(var(--status-bar-height) + 18rpx) 32rpx 14rpx;
   display: flex;
   align-items: center;
   justify-content: space-between;
-  padding: 6rpx 24rpx 10rpx;
+  background: rgba(245, 245, 247, 0.84);
+  backdrop-filter: blur(20px);
 }
 
-.title-block {
+.nav-left {
   display: flex;
   flex-direction: column;
 }
 
-.week-line {
-  display: flex;
-  align-items: center;
-  gap: 10rpx;
-}
-
-.week-title {
-  font-size: 38rpx;
+.nav-date {
+  font-size: 34rpx;
   font-weight: 700;
-  color: #0f172a;
+  letter-spacing: -0.5rpx;
+  color: #1d1d1f;
 }
 
-.badge-current {
-  font-size: 20rpx;
-  padding: 4rpx 12rpx;
-  border-radius: 999rpx;
-  background: #eef4ff;
-  color: #3b7bff;
-  font-weight: 600;
-}
-
-.badge-back {
-  font-size: 20rpx;
-  padding: 4rpx 14rpx;
-  border-radius: 999rpx;
-  background: #3b7bff;
-  color: #ffffff;
-  font-weight: 600;
-}
-
-.caret {
+.nav-week {
   font-size: 22rpx;
-  color: #64748b;
+  color: #86868b;
+  margin-top: 2rpx;
 }
 
-.sub-info {
-  font-size: 22rpx;
-  color: #64748b;
-  margin-top: 4rpx;
-}
-
-.header-actions {
+.nav-actions {
   display: flex;
   align-items: center;
   gap: 14rpx;
 }
 
-.btn-oneclick {
+.glass-pill {
   display: flex;
   align-items: center;
-  gap: 6rpx;
-  padding: 12rpx 22rpx;
+  gap: 8rpx;
+  padding: 12rpx 24rpx;
   border-radius: 999rpx;
-  background: linear-gradient(135deg, #3b7bff 0%, #5c5cff 100%);
+  background: #ffffff;
+  color: #0071e3;
+  box-shadow: 0 4rpx 16rpx rgba(0, 0, 0, 0.05);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+
+  &:active {
+    transform: scale(0.94);
+  }
+}
+
+.pill-icon {
+  font-size: 26rpx;
+  font-weight: 700;
+}
+
+.pill-label {
+  font-size: 24rpx;
+  font-weight: 600;
+}
+
+.glass-circle {
+  width: 64rpx;
+  height: 64rpx;
+  border-radius: 50%;
+  background: #0071e3;
   color: #ffffff;
-  box-shadow: 0 6rpx 16rpx rgba(59, 123, 255, 0.28);
-}
-
-.sync-icon {
-  font-size: 28rpx;
-  font-weight: 700;
-}
-
-.sync-text {
-  font-size: 24rpx;
-  font-weight: 600;
-}
-
-.btn-add {
-  width: 62rpx;
-  height: 62rpx;
-  border-radius: 50%;
-  background: #eef4ff;
-  color: #3b7bff;
   display: flex;
   align-items: center;
   justify-content: center;
+  box-shadow: 0 6rpx 16rpx rgba(0, 113, 227, 0.28);
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+
+  &:active {
+    transform: scale(0.92);
+  }
 }
 
-.add-icon {
-  font-size: 40rpx;
+.plus-glyph {
+  font-size: 38rpx;
   line-height: 1;
-  font-weight: 500;
+  font-weight: 400;
 }
 
-.school-strip {
-  margin: 0 24rpx 10rpx;
-  padding: 10rpx 18rpx;
-  border-radius: 14rpx;
-  background: #f1f5fb;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-}
-
-.school-strip-left {
-  display: flex;
-  align-items: center;
-  gap: 10rpx;
-  flex: 1;
-  overflow: hidden;
-}
-
-.dot-live {
-  width: 12rpx;
-  height: 12rpx;
-  border-radius: 50%;
-  background: #22c55e;
-  flex-shrink: 0;
-}
-
-.school-strip-text {
-  font-size: 22rpx;
-  color: #334155;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.school-strip-right {
-  font-size: 20rpx;
-  color: #3b7bff;
-  flex-shrink: 0;
-  margin-left: 12rpx;
-}
-
-.week-drawer {
-  padding: 10rpx 20rpx 14rpx;
-  border-top: 1rpx solid #eef2f7;
-}
-
-.week-scroll {
-  width: 100%;
-  white-space: nowrap;
-}
-
-.week-pills {
-  display: inline-flex;
-  gap: 12rpx;
-}
-
-.week-pill {
-  padding: 10rpx 22rpx;
-  border-radius: 14rpx;
-  background: #f1f5f9;
-  color: #475569;
-  font-size: 24rpx;
-
-  &.todayWeek {
-    border: 2rpx solid #3b7bff;
-  }
-  &.active {
-    background: #3b7bff;
-    color: #ffffff;
-    font-weight: 600;
-  }
-}
-
-.schedule-switcher {
-  display: flex;
-  align-items: center;
-  margin-top: 14rpx;
-}
-
-.switcher-label {
-  font-size: 22rpx;
-  color: #64748b;
-  flex-shrink: 0;
-}
-
-.switcher-scroll {
-  flex: 1;
-  white-space: nowrap;
-}
-
-.switcher-items {
-  display: inline-flex;
-  gap: 10rpx;
-}
-
-.switcher-chip {
-  padding: 8rpx 18rpx;
-  border-radius: 999rpx;
-  background: #f1f5f9;
-  font-size: 22rpx;
-  color: #334155;
-
-  &.active {
-    background: #eef4ff;
-    color: #3b7bff;
-    font-weight: 600;
-  }
-}
-
-.weekday-header {
-  display: flex;
-  align-items: center;
-  padding: 8rpx 8rpx 10rpx 0;
-}
-
-.month-cell {
-  width: 82rpx;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  flex-shrink: 0;
-}
-
-.month-num {
-  font-size: 28rpx;
-  font-weight: 700;
-  color: #3b7bff;
-}
-
-.month-unit {
-  font-size: 18rpx;
-  color: #64748b;
-}
-
-.days-row {
-  flex: 1;
-  display: flex;
-}
-
-.day-col-head {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  padding: 6rpx 0;
-  border-radius: 14rpx;
-
-  &.is-today {
-    background: #3b7bff;
-    .day-name,
-    .day-date {
-      color: #ffffff;
-      font-weight: 700;
-    }
-  }
-}
-
-.day-name {
-  font-size: 24rpx;
-  font-weight: 600;
-  color: #1e293b;
-}
-
-.day-date {
-  font-size: 20rpx;
-  color: #64748b;
-  margin-top: 2rpx;
-}
-
-.grid-scroll {
+.main-scroll {
   flex: 1;
   position: relative;
   z-index: 5;
 }
 
-.grid-body {
-  display: flex;
-  position: relative;
-  padding-right: 8rpx;
+/* ============ Apple Big-Screen Live Hero Card ============ */
+.hero-wrap {
+  padding: 12rpx 28rpx 20rpx;
 }
 
-.time-rail {
-  width: 82rpx;
-  flex-shrink: 0;
+.live-hero {
+  background: #ffffff;
+  border-radius: 40rpx;
+  padding: 34rpx 34rpx 32rpx;
+  box-shadow: 0 14rpx 40rpx rgba(0, 0, 0, 0.05);
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+  animation: hero-enter 0.55s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 
-.time-cell {
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  justify-content: center;
-  border-bottom: 1rpx dashed rgba(148, 163, 184, 0.25);
-}
-
-.sec-num {
-  font-size: 24rpx;
-  font-weight: 700;
-  color: #334155;
-}
-
-.sec-time {
-  font-size: 17rpx;
-  color: #64748b;
-  line-height: 1.25;
-
-  &.muted {
-    color: #94a3b8;
-  }
-}
-
-.columns-canvas {
-  flex: 1;
-  display: flex;
-  position: relative;
-}
-
-.grid-hline {
-  position: absolute;
-  left: 0;
-  right: 0;
-  height: 1rpx;
-  border-top: 1rpx dashed rgba(148, 163, 184, 0.24);
-  pointer-events: none;
-}
-
-.day-column {
-  position: relative;
-  height: 100%;
-}
-
-.course-card-wrap {
-  position: absolute;
-  left: 4rpx;
-  right: 4rpx;
-  z-index: 2;
-}
-
-.course-card {
-  width: 100%;
-  height: 100%;
-  padding: 8rpx 8rpx;
-  display: flex;
-  flex-direction: column;
-  overflow: hidden;
-  color: #ffffff;
-  box-shadow: 0 4rpx 12rpx rgba(15, 23, 42, 0.1);
-
-  &.non-current {
-    background: rgba(203, 213, 225, 0.55) !important;
-    color: #475569;
-    border: 2rpx dashed #94a3b8;
-    box-shadow: none;
-  }
-
-  &.has-conflict {
-    border: 3rpx solid #facc15;
-  }
-}
-
-.card-top-badges {
+.hero-clock-row {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 4rpx;
-  margin-bottom: 2rpx;
+  margin-bottom: 24rpx;
 }
 
-.tag-nonweek {
-  font-size: 16rpx;
-  background: rgba(71, 85, 105, 0.18);
-  padding: 2rpx 6rpx;
-  border-radius: 6rpx;
+.clock-group {
+  display: flex;
+  align-items: baseline;
 }
 
-.tag-conflict {
-  font-size: 16rpx;
-  background: #facc15;
-  color: #713f12;
+.clock-hm {
+  font-size: 76rpx;
   font-weight: 700;
-  padding: 2rpx 6rpx;
-  border-radius: 6rpx;
+  letter-spacing: -3rpx;
+  line-height: 1;
+  font-variant-numeric: tabular-nums;
+  color: #1d1d1f;
 }
 
-.todo-dot {
+.clock-sec {
+  font-size: 30rpx;
+  font-weight: 500;
+  color: #86868b;
+  margin-left: 4rpx;
+  font-variant-numeric: tabular-nums;
+}
+
+.status-pill {
+  display: flex;
+  align-items: center;
+  gap: 10rpx;
+  padding: 10rpx 20rpx;
+  border-radius: 999rpx;
+  font-size: 23rpx;
+  font-weight: 600;
+
+  &.ongoing {
+    background: rgba(52, 199, 89, 0.14);
+    color: #1b8a39;
+  }
+  &.upcoming {
+    background: rgba(0, 113, 227, 0.12);
+    color: #0071e3;
+  }
+  &.done {
+    background: rgba(88, 86, 214, 0.12);
+    color: #5856d6;
+  }
+  &.rest {
+    background: rgba(142, 142, 147, 0.14);
+    color: #6e6e73;
+  }
+}
+
+.pulse-dot {
+  width: 14rpx;
+  height: 14rpx;
+  border-radius: 50%;
+  background: #34c759;
+  box-shadow: 0 0 0 0 rgba(52, 199, 89, 0.6);
+  animation: pulse-ring 1.8s infinite cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.sm {
+    width: 10rpx;
+    height: 10rpx;
+  }
+}
+
+.blue-dot {
   width: 12rpx;
   height: 12rpx;
   border-radius: 50%;
-  background: #fde047;
-  margin-left: auto;
+  background: #0071e3;
 }
 
-.card-title {
+.hero-kicker {
+  display: block;
+  font-size: 22rpx;
+  font-weight: 600;
+  color: #86868b;
+  margin-bottom: 8rpx;
+  letter-spacing: 0.5rpx;
+}
+
+.hero-course {
+  display: block;
+  font-size: 46rpx;
   font-weight: 700;
-  line-height: 1.25;
-  display: -webkit-box;
-  -webkit-line-clamp: 3;
-  -webkit-box-orient: vertical;
-  overflow: hidden;
-
-  &.fs-sm {
-    font-size: 20rpx;
-  }
-  &.fs-md {
-    font-size: 22rpx;
-  }
-  &.fs-lg {
-    font-size: 25rpx;
-  }
-}
-
-.card-room {
-  font-size: 19rpx;
-  opacity: 0.94;
-  margin-top: 4rpx;
+  letter-spacing: -0.8rpx;
   line-height: 1.2;
+  color: #1d1d1f;
+
+  &.rest-title {
+    font-size: 36rpx;
+  }
 }
 
-.card-teacher {
-  font-size: 18rpx;
-  opacity: 0.82;
+.hero-meta-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12rpx;
+  margin-top: 18rpx;
+}
+
+.meta-chip {
+  padding: 10rpx 20rpx;
+  border-radius: 999rpx;
+  background: #f5f5f7;
+  font-size: 24rpx;
+  font-weight: 600;
+  color: #3a3a3c;
+
+  &.accent {
+    background: rgba(0, 113, 227, 0.1);
+    color: #0071e3;
+  }
+}
+
+.progress-wrap {
+  margin-top: 26rpx;
+}
+
+.progress-track {
+  height: 12rpx;
+  border-radius: 999rpx;
+  background: rgba(142, 142, 147, 0.18);
+  overflow: hidden;
+}
+
+.progress-fill {
+  height: 100%;
+  border-radius: 999rpx;
+  transition: width 0.85s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.progress-labels {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 10rpx;
+  font-size: 21rpx;
+  color: #86868b;
+  font-variant-numeric: tabular-nums;
+}
+
+.prog-pct {
+  font-weight: 600;
+  color: #0071e3;
+}
+
+.hero-next-line {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  margin-top: 22rpx;
+  padding-top: 18rpx;
+  border-top: 1rpx solid rgba(142, 142, 147, 0.16);
+}
+
+.next-tag {
+  font-size: 20rpx;
+  font-weight: 700;
+  padding: 4rpx 12rpx;
+  border-radius: 8rpx;
+  background: rgba(0, 113, 227, 0.1);
+  color: #0071e3;
+}
+
+.next-text {
+  font-size: 24rpx;
+  color: #6e6e73;
+  flex: 1;
+}
+
+.hero-rest-sub {
+  display: block;
+  font-size: 25rpx;
+  color: #86868b;
+  margin-top: 12rpx;
+}
+
+/* ============ Apple Segmented Control ============ */
+.seg-container {
+  padding: 0 28rpx 22rpx;
+}
+
+.apple-segmented {
+  position: relative;
+  display: flex;
+  padding: 6rpx;
+  border-radius: 22rpx;
+  background: rgba(142, 142, 147, 0.14);
+}
+
+.seg-thumb {
+  position: absolute;
+  top: 6rpx;
+  left: 6rpx;
+  width: calc(50% - 6rpx);
+  height: calc(100% - 12rpx);
+  border-radius: 18rpx;
+  background: #ffffff;
+  box-shadow: 0 4rpx 12rpx rgba(0, 0, 0, 0.08);
+  transition: transform 0.32s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.seg-btn {
+  flex: 1;
+  position: relative;
+  z-index: 2;
+  text-align: center;
+  padding: 16rpx 0;
+  font-size: 26rpx;
+  font-weight: 600;
+  color: #6e6e73;
+  transition: color 0.25s ease;
+
+  &.active {
+    color: #1d1d1f;
+  }
+}
+
+/* ============ Today Big Cards Timeline ============ */
+.today-section {
+  padding: 0 28rpx;
+}
+
+.empty-apple-card {
+  background: #ffffff;
+  border-radius: 34rpx;
+  padding: 68rpx 40rpx;
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.empty-emoji {
+  font-size: 64rpx;
+}
+
+.empty-title {
+  font-size: 32rpx;
+  font-weight: 700;
+}
+
+.empty-sub {
+  font-size: 24rpx;
+  color: #86868b;
+  line-height: 1.5;
+}
+
+.today-card {
+  display: flex;
+  align-items: center;
+  background: #ffffff;
+  border-radius: 30rpx;
+  padding: 26rpx 24rpx 26rpx 18rpx;
+  margin-bottom: 18rpx;
+  box-shadow: 0 6rpx 22rpx rgba(0, 0, 0, 0.04);
+  transition: transform 0.22s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease;
+
+  &:active {
+    transform: scale(0.98);
+  }
+
+  &.state-ongoing {
+    box-shadow: 0 10rpx 28rpx rgba(0, 113, 227, 0.14);
+    border: 2rpx solid rgba(0, 113, 227, 0.3);
+  }
+
+  &.state-past {
+    opacity: 0.56;
+  }
+}
+
+.tc-accent {
+  width: 10rpx;
+  height: 86rpx;
+  border-radius: 999rpx;
+  margin-right: 20rpx;
+  flex-shrink: 0;
+}
+
+.tc-time-col {
+  width: 112rpx;
+  display: flex;
+  flex-direction: column;
+  flex-shrink: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.tc-start {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #1d1d1f;
+}
+
+.tc-end {
+  font-size: 22rpx;
+  color: #86868b;
   margin-top: 2rpx;
 }
 
-.week-footer-bar {
-  padding: 24rpx 24rpx 48rpx;
-  display: flex;
-  flex-direction: column;
-  align-items: center;
-  gap: 6rpx;
-}
-
-.footer-stat {
-  font-size: 22rpx;
-  color: #64748b;
-}
-
-.footer-tip {
-  font-size: 20rpx;
-  color: #94a3b8;
-}
-
-/* ============ Modals & Bottom Sheets ============ */
-.modal-mask {
-  position: fixed;
-  inset: 0;
-  background: rgba(15, 23, 42, 0.52);
-  z-index: 100;
-  display: flex;
-  align-items: flex-end;
-}
-
-.bottom-sheet {
-  width: 100%;
-  max-height: 84vh;
-  background: #ffffff;
-  border-radius: 32rpx 32rpx 0 0;
-  padding: 16rpx 28rpx 40rpx;
-  overflow-y: auto;
-}
-
-.sheet-handle {
-  width: 72rpx;
-  height: 8rpx;
-  border-radius: 999rpx;
-  background: #cbd5e1;
-  margin: 0 auto 20rpx;
-}
-
-.conflict-tabs {
-  display: flex;
-  gap: 12rpx;
-  margin-bottom: 18rpx;
-  flex-wrap: wrap;
-}
-
-.conflict-tab {
-  padding: 10rpx 18rpx;
-  border-radius: 14rpx;
-  background: #f1f5f9;
-  font-size: 24rpx;
-  display: flex;
-  align-items: center;
-  gap: 8rpx;
-
-  &.active {
-    background: #3b7bff;
-    color: #ffffff;
-    font-weight: 600;
-  }
-}
-
-.mini-tag {
-  font-size: 18rpx;
-  opacity: 0.85;
-}
-
-.detail-header {
-  display: flex;
-  align-items: center;
-  gap: 16rpx;
-  margin-bottom: 18rpx;
-}
-
-.detail-color-bar {
-  width: 12rpx;
-  height: 76rpx;
-  border-radius: 999rpx;
-}
-
-.detail-title-col {
-  flex: 1;
-  display: flex;
-  flex-direction: column;
-}
-
-.detail-name {
-  font-size: 34rpx;
-  font-weight: 700;
-  color: #0f172a;
-}
-
-.detail-meta {
-  font-size: 22rpx;
-  color: #64748b;
+.tc-sec {
+  font-size: 19rpx;
+  color: #aeaeb2;
   margin-top: 4rpx;
 }
 
-.detail-actions-mini {
-  display: flex;
-  gap: 18rpx;
+.tc-main {
+  flex: 1;
+  padding: 0 14rpx;
+  overflow: hidden;
 }
 
-.link-btn {
-  font-size: 26rpx;
-  color: #3b7bff;
-  font-weight: 600;
-
-  &.danger {
-    color: #e11d48;
-  }
-}
-
-.info-card {
-  background: #f8fafc;
-  border: 1rpx solid #e2e8f0;
-  border-radius: 18rpx;
-  padding: 16rpx 20rpx;
-  margin-bottom: 20rpx;
-}
-
-.session-row {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 12rpx;
-  padding: 8rpx 0;
-  font-size: 24rpx;
-  color: #334155;
-  border-bottom: 1rpx dashed #e2e8f0;
-
-  &:last-child {
-    border-bottom: none;
-  }
-}
-
-.ses-time {
-  font-weight: 700;
-  color: #0f172a;
-}
-
-.ses-weeks {
-  color: #3b7bff;
-}
-
-.section-row-block {
-  margin-bottom: 20rpx;
-}
-
-.block-label {
+.tc-title {
   display: block;
-  font-size: 24rpx;
-  font-weight: 600;
-  color: #475569;
-  margin-bottom: 10rpx;
+  font-size: 31rpx;
+  font-weight: 700;
+  color: #1d1d1f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
-.color-swatches {
+.tc-sub-row {
   display: flex;
-  flex-wrap: wrap;
-  gap: 14rpx;
+  align-items: center;
+  gap: 8rpx;
+  margin-top: 8rpx;
+  font-size: 23rpx;
+  color: #6e6e73;
 }
 
-.swatch {
-  width: 48rpx;
-  height: 48rpx;
-  border-radius: 50%;
-  border: 4rpx solid transparent;
+.tc-mini-bar {
+  margin-top: 12rpx;
+  height: 8rpx;
+  border-radius: 999rpx;
+  background: rgba(142, 142, 147, 0.18);
+  overflow: hidden;
+}
 
-  &.selected {
-    border-color: #0f172a;
-    transform: scale(1.1);
+.tc-mini-fill {
+  height: 100%;
+  border-radius: 999rpx;
+  transition: width 0.8s cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.tc-badge-col {
+  flex-shrink: 0;
+}
+
+.tc-state-pill {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
+  padding: 8rpx 16rpx;
+  border-radius: 999rpx;
+  font-size: 21rpx;
+  font-weight: 600;
+
+  &.live {
+    background: rgba(52, 199, 89, 0.14);
+    color: #1b8a39;
+  }
+  &.next {
+    background: rgba(0, 113, 227, 0.12);
+    color: #0071e3;
+  }
+  &.past {
+    background: rgba(142, 142, 147, 0.12);
+    color: #8e8e93;
+  }
+  &.wait {
+    background: rgba(142, 142, 147, 0.1);
+    color: #6e6e73;
   }
 }
 
-.lead-chips {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 10rpx;
+/* ============ Apple Minimal Weekly Grid ============ */
+.week-section {
+  padding: 0 20rpx;
 }
 
-.lead-chip {
-  padding: 10rpx 18rpx;
-  border-radius: 12rpx;
-  background: #f1f5f9;
-  font-size: 22rpx;
-  color: #475569;
+.week-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 0 12rpx 16rpx;
+}
+
+.wk-arrow {
+  width: 60rpx;
+  height: 60rpx;
+  line-height: 56rpx;
+  text-align: center;
+  border-radius: 50%;
+  font-size: 38rpx;
+  color: #0071e3;
+  transition: transform 0.15s ease;
+
+  &:active {
+    transform: scale(0.86);
+  }
+}
+
+.wk-center {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+}
+
+.wk-title {
+  font-size: 30rpx;
+  font-weight: 700;
+  color: #1d1d1f;
+}
+
+.wk-cur-tag {
+  font-size: 20rpx;
+  padding: 4rpx 14rpx;
+  border-radius: 999rpx;
+  background: rgba(0, 113, 227, 0.1);
+  color: #0071e3;
+  font-weight: 600;
+}
+
+.wk-back-pill {
+  font-size: 20rpx;
+  padding: 6rpx 16rpx;
+  border-radius: 999rpx;
+  background: #0071e3;
+  color: #ffffff;
+  font-weight: 600;
+}
+
+.wk-jumper {
+  width: 100%;
+  white-space: nowrap;
+  margin-bottom: 14rpx;
+}
+
+.wk-jumper-inner {
+  display: inline-flex;
+  gap: 10rpx;
+  padding: 0 8rpx;
+}
+
+.wk-chip {
+  padding: 10rpx 22rpx;
+  border-radius: 999rpx;
+  background: rgba(142, 142, 147, 0.12);
+  font-size: 23rpx;
+  color: #6e6e73;
 
   &.active {
-    background: #3b7bff;
+    background: #0071e3;
     color: #ffffff;
     font-weight: 600;
   }
 }
 
-.note-input {
-  width: 100%;
-  height: 120rpx;
-  padding: 14rpx;
-  border-radius: 14rpx;
-  background: #f8fafc;
-  border: 1rpx solid #e2e8f0;
-  font-size: 25rpx;
+.week-card {
+  background: #ffffff;
+  border-radius: 34rpx;
+  padding: 18rpx 10rpx 20rpx 6rpx;
+  box-shadow: 0 8rpx 30rpx rgba(0, 0, 0, 0.04);
+
+  &.slide-left {
+    animation: slide-from-right 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
+  &.slide-right {
+    animation: slide-from-left 0.28s cubic-bezier(0.22, 1, 0.36, 1);
+  }
 }
 
-.todo-add-row {
-  display: flex;
-  gap: 12rpx;
-  margin-bottom: 12rpx;
-}
-
-.todo-input {
-  flex: 1;
-  height: 70rpx;
-  padding: 0 18rpx;
-  border-radius: 14rpx;
-  background: #f8fafc;
-  border: 1rpx solid #e2e8f0;
-  font-size: 24rpx;
-}
-
-.todo-add-btn {
-  padding: 0 24rpx;
-  height: 70rpx;
-  line-height: 70rpx;
-  border-radius: 14rpx;
-  background: #3b7bff;
-  color: #ffffff;
-  font-size: 24rpx;
-  font-weight: 600;
-}
-
-.todo-item {
+.wk-head-row {
   display: flex;
   align-items: center;
-  gap: 12rpx;
-  padding: 10rpx 4rpx;
+  padding-bottom: 14rpx;
 }
 
-.todo-check {
-  width: 36rpx;
-  height: 36rpx;
-  border-radius: 10rpx;
-  border: 2rpx solid #94a3b8;
-  display: flex;
-  align-items: center;
-  justify-content: center;
+.wk-rail-head {
+  width: 68rpx;
+  text-align: center;
+  flex-shrink: 0;
+}
+
+.wk-month {
   font-size: 22rpx;
-  color: #ffffff;
-
-  &.checked {
-    background: #16a34a;
-    border-color: #16a34a;
-  }
-}
-
-.todo-text {
-  flex: 1;
-  font-size: 25rpx;
-
-  &.done {
-    text-decoration: line-through;
-    color: #94a3b8;
-  }
-}
-
-.todo-del {
-  font-size: 32rpx;
-  color: #94a3b8;
-  padding: 0 10rpx;
-}
-
-.detail-footer-btns,
-.diff-footer {
-  display: flex;
-  gap: 16rpx;
-  margin-top: 20rpx;
-}
-
-.btn-secondary {
-  flex: 1;
-  text-align: center;
-  padding: 20rpx;
-  border-radius: 16rpx;
-  background: #f1f5f9;
-  color: #334155;
-  font-size: 26rpx;
-  font-weight: 600;
-}
-
-.btn-primary,
-.btn-primary-sm {
-  flex: 1;
-  text-align: center;
-  padding: 20rpx;
-  border-radius: 16rpx;
-  background: linear-gradient(135deg, #3b7bff 0%, #5c5cff 100%);
-  color: #ffffff;
-  font-size: 26rpx;
-  font-weight: 600;
-}
-
-/* ============ Sync Modal ============ */
-.sync-head {
-  display: flex;
-  justify-content: space-between;
-  align-items: center;
-  margin-bottom: 18rpx;
-}
-
-.sync-title {
-  font-size: 32rpx;
   font-weight: 700;
+  color: #0071e3;
 }
 
-.sync-close {
-  font-size: 26rpx;
-  color: #64748b;
+.wk-days-head {
+  flex: 1;
+  display: flex;
 }
 
-.bound-school-card {
-  background: #f8fafc;
-  border: 1rpx solid #e2e8f0;
-  border-radius: 18rpx;
-  padding: 18rpx 22rpx;
-  margin-bottom: 18rpx;
+.wk-day-cell {
+  flex: 1;
   display: flex;
   flex-direction: column;
-  gap: 6rpx;
-}
-
-.bs-label {
-  font-size: 20rpx;
-  color: #64748b;
-}
-
-.bs-name {
-  font-size: 30rpx;
-  font-weight: 700;
-  color: #0f172a;
-}
-
-.bs-meta {
-  font-size: 22rpx;
-  color: #3b7bff;
-}
-
-.sync-option-btn {
-  display: flex;
   align-items: center;
-  justify-content: space-between;
-  padding: 22rpx 24rpx;
-  border-radius: 20rpx;
-  background: #f8fafc;
-  border: 1rpx solid #e2e8f0;
-  margin-bottom: 16rpx;
+  gap: 6rpx;
 
-  &.primary {
-    background: linear-gradient(135deg, #3b7bff 0%, #4f46e5 100%);
-    border-color: transparent;
-    color: #ffffff;
-    .opt-desc {
-      color: rgba(255, 255, 255, 0.88);
+  &.today {
+    .wk-d-name {
+      color: #0071e3;
+      font-weight: 700;
+    }
+    .wk-d-num-wrap {
+      background: #0071e3;
+      color: #ffffff;
+    }
+    .wk-d-num {
+      color: #ffffff;
     }
   }
 }
 
-.opt-main {
-  flex: 1;
+.wk-d-name {
+  font-size: 21rpx;
+  color: #86868b;
+}
+
+.wk-d-num-wrap {
+  width: 44rpx;
+  height: 44rpx;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.wk-d-num {
+  font-size: 24rpx;
+  font-weight: 600;
+  color: #1d1d1f;
+}
+
+.wk-grid-body {
+  display: flex;
+  position: relative;
+}
+
+.wk-time-rail {
+  width: 68rpx;
+  flex-shrink: 0;
+}
+
+.wk-time-slot {
   display: flex;
   flex-direction: column;
-  gap: 6rpx;
+  align-items: center;
+  justify-content: center;
 }
 
-.opt-title {
-  font-size: 28rpx;
-  font-weight: 700;
-}
-
-.opt-desc {
+.wk-sec {
   font-size: 22rpx;
-  color: #64748b;
-}
-
-.opt-arrow {
-  font-size: 34rpx;
-  margin-left: 16rpx;
-}
-
-.sync-note-box {
-  padding: 14rpx 18rpx;
-  border-radius: 14rpx;
-  background: #eff6ff;
-}
-
-.sync-note-text {
-  font-size: 21rpx;
-  color: #1e40af;
-  line-height: 1.5;
-}
-
-.diff-scroll {
-  max-height: 66vh;
-}
-
-.diff-banner {
-  background: #f8fafc;
-  border-radius: 18rpx;
-  padding: 18rpx;
-  margin-bottom: 14rpx;
-}
-
-.diff-banner-title {
-  display: block;
-  font-size: 25rpx;
   font-weight: 600;
-  color: #1e293b;
-  margin-bottom: 12rpx;
+  color: #86868b;
 }
 
-.diff-counts {
+.wk-st {
+  font-size: 16rpx;
+  color: #aeaeb2;
+  margin-top: 2rpx;
+}
+
+.wk-cols {
+  flex: 1;
   display: flex;
-  gap: 12rpx;
+  position: relative;
+}
+
+.wk-hline {
+  position: absolute;
+  left: 0;
+  right: 0;
+  height: 1rpx;
+  border-top: 1rpx solid rgba(0, 0, 0, 0.04);
+  pointer-events: none;
+}
+
+.wk-col {
+  position: relative;
+  height: 100%;
+}
+
+.wk-card-slot {
+  position: absolute;
+  left: 3rpx;
+  right: 3rpx;
+  z-index: 2;
+}
+
+.wk-course-tile {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+
+  &:active {
+    transform: scale(0.95);
+  }
+
+  &.is-nonweek {
+    opacity: 0.45;
+  }
+
+  &.is-ongoing {
+    box-shadow: 0 0 0 3rpx #0071e3;
+  }
+}
+
+.tile-bar {
+  width: 7rpx;
+  height: 100%;
+  flex-shrink: 0;
+}
+
+.tile-content {
+  flex: 1;
+  padding: 6rpx 6rpx;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.tile-conflict {
+  align-self: flex-end;
+  font-size: 16rpx;
+  font-weight: 700;
+  color: #d97706;
+}
+
+.tile-name {
+  font-size: 21rpx;
+  font-weight: 700;
+  line-height: 1.25;
+  color: #1d1d1f;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.tile-room {
+  font-size: 18rpx;
+  color: #6e6e73;
+  margin-top: 4rpx;
+  line-height: 1.2;
+}
+
+.bottom-spacer {
+  height: 60rpx;
+}
+
+/* ============ Apple Spring Bottom Sheets ============ */
+.sheet-mask {
+  position: fixed;
+  inset: 0;
+  background: rgba(0, 0, 0, 0.38);
+  backdrop-filter: blur(6px);
+  z-index: 100;
+  display: flex;
+  align-items: flex-end;
+  animation: fade-in 0.22s ease both;
+}
+
+.apple-sheet {
+  width: 100%;
+  max-height: 80vh;
+  background: #ffffff;
+  border-radius: 40rpx 40rpx 0 0;
+  padding: 16rpx 32rpx 46rpx;
+  overflow-y: auto;
+  animation: sheet-up 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.sheet-grabber {
+  width: 76rpx;
+  height: 9rpx;
+  border-radius: 999rpx;
+  background: rgba(142, 142, 147, 0.35);
+  margin: 0 auto 24rpx;
+}
+
+.conflict-pills {
+  display: flex;
+  gap: 10rpx;
+  margin-bottom: 18rpx;
   flex-wrap: wrap;
 }
 
-.cnt {
-  padding: 6rpx 14rpx;
+.cpill {
+  padding: 10rpx 18rpx;
+  border-radius: 999rpx;
+  background: #f5f5f7;
+  font-size: 23rpx;
+
+  &.active {
+    background: #0071e3;
+    color: #ffffff;
+    font-weight: 600;
+  }
+}
+
+.sheet-head {
+  display: flex;
+  align-items: center;
+  gap: 16rpx;
+  margin-bottom: 22rpx;
+}
+
+.sheet-dot {
+  width: 22rpx;
+  height: 22rpx;
+  border-radius: 50%;
+  flex-shrink: 0;
+}
+
+.sheet-title-col {
+  flex: 1;
+}
+
+.sheet-title {
+  display: block;
+  font-size: 36rpx;
+  font-weight: 700;
+  color: #1d1d1f;
+}
+
+.sheet-sub {
+  display: block;
+  font-size: 24rpx;
+  color: #86868b;
+  margin-top: 6rpx;
+}
+
+.sheet-link {
+  font-size: 26rpx;
+  color: #0071e3;
+  font-weight: 600;
+}
+
+.sheet-group {
+  background: #f5f5f7;
+  border-radius: 22rpx;
+  padding: 18rpx 22rpx;
+  margin-bottom: 22rpx;
+}
+
+.ses-line {
+  padding: 8rpx 0;
+}
+
+.ses-main {
+  display: block;
+  font-size: 25rpx;
+  font-weight: 600;
+}
+
+.ses-sub {
+  display: block;
+  font-size: 23rpx;
+  color: #6e6e73;
+  margin-top: 4rpx;
+}
+
+.color-row {
+  display: flex;
+  justify-content: space-between;
+  margin-bottom: 22rpx;
+}
+
+.color-dot {
+  width: 52rpx;
+  height: 52rpx;
+  border-radius: 50%;
+  border: 4rpx solid transparent;
+  transition: transform 0.2s cubic-bezier(0.22, 1, 0.36, 1);
+
+  &.active {
+    border-color: #1d1d1f;
+    transform: scale(1.14);
+  }
+}
+
+.sheet-note {
+  width: 100%;
+  height: 112rpx;
+  padding: 18rpx;
+  border-radius: 20rpx;
+  background: #f5f5f7;
+  font-size: 25rpx;
+  margin-bottom: 22rpx;
+}
+
+.sheet-actions {
+  display: flex;
+  gap: 16rpx;
+  margin-top: 12rpx;
+}
+
+.act-primary,
+.act-secondary,
+.act-danger {
+  flex: 1;
+  text-align: center;
+  padding: 24rpx;
+  border-radius: 22rpx;
+  font-size: 27rpx;
+  font-weight: 600;
+  transition: transform 0.16s ease;
+
+  &:active {
+    transform: scale(0.96);
+  }
+}
+
+.act-primary {
+  background: #0071e3;
+  color: #ffffff;
+}
+
+.act-secondary {
+  background: #f5f5f7;
+  color: #1d1d1f;
+}
+
+.act-danger {
+  flex: 0.45;
+  background: rgba(255, 59, 48, 0.12);
+  color: #ff3b30;
+}
+
+.big-sync-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-top: 26rpx;
+  padding: 28rpx;
+  border-radius: 28rpx;
+  background: #0071e3;
+  color: #ffffff;
+  box-shadow: 0 12rpx 28rpx rgba(0, 113, 227, 0.28);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+
+  &:active {
+    transform: scale(0.97);
+  }
+}
+
+.cta-col {
+  flex: 1;
+}
+
+.cta-title {
+  display: block;
+  font-size: 30rpx;
+  font-weight: 700;
+}
+
+.cta-sub {
+  display: block;
+  font-size: 22rpx;
+  opacity: 0.86;
+  margin-top: 6rpx;
+}
+
+.cta-arrow {
+  font-size: 36rpx;
+  margin-left: 16rpx;
+}
+
+.quick-links {
+  display: flex;
+  gap: 14rpx;
+  margin-top: 18rpx;
+}
+
+.qlink {
+  flex: 1;
+  text-align: center;
+  padding: 22rpx 12rpx;
+  border-radius: 20rpx;
+  background: #f5f5f7;
+  font-size: 24rpx;
+  font-weight: 600;
+  color: #1d1d1f;
+}
+
+.diff-pills {
+  display: flex;
+  gap: 12rpx;
+  margin: 18rpx 0;
+}
+
+.dp {
+  padding: 6rpx 16rpx;
   border-radius: 999rpx;
   font-size: 22rpx;
   font-weight: 600;
 
-  &.added {
-    background: #dcfce7;
-    color: #15803d;
+  &.g {
+    background: rgba(52, 199, 89, 0.14);
+    color: #1b8a39;
   }
-  &.modified {
-    background: #fef3c7;
-    color: #b45309;
+  &.a {
+    background: rgba(255, 149, 0, 0.14);
+    color: #c26a00;
   }
-  &.removed {
-    background: #ffe4e6;
-    color: #be123c;
-  }
-  &.kept {
-    background: #e2e8f0;
-    color: #475569;
+  &.r {
+    background: rgba(255, 59, 48, 0.14);
+    color: #ff3b30;
   }
 }
 
-.shield-box {
-  padding: 14rpx 18rpx;
-  border-radius: 14rpx;
-  background: #ecfdf5;
-  border: 1rpx solid #a7f3d0;
-  margin-bottom: 16rpx;
+.diff-mini-list {
+  max-height: 360rpx;
+  margin-bottom: 14rpx;
 }
 
-.shield-text {
-  font-size: 22rpx;
-  color: #065f46;
-}
-
-.no-diff-box {
-  padding: 36rpx 20rpx;
-  text-align: center;
-}
-
-.no-diff-text {
-  font-size: 28rpx;
-  color: #16a34a;
-  font-weight: 600;
-}
-
-.diff-group {
-  margin-bottom: 16rpx;
-}
-
-.diff-group-title {
-  display: block;
-  font-size: 24rpx;
-  font-weight: 700;
-  margin-bottom: 8rpx;
+.diff-row {
+  padding: 16rpx 18rpx;
+  border-radius: 18rpx;
+  margin-bottom: 10rpx;
 
   &.amber {
-    color: #d97706;
+    background: rgba(255, 149, 0, 0.1);
   }
   &.green {
-    color: #16a34a;
+    background: rgba(52, 199, 89, 0.1);
   }
   &.red {
-    color: #e11d48;
+    background: rgba(255, 59, 48, 0.1);
   }
 }
 
-.diff-item {
-  padding: 14rpx 18rpx;
-  border-radius: 14rpx;
-  margin-bottom: 10rpx;
-  border-left: 8rpx solid;
-
-  &.modified {
-    background: #fffbeb;
-    border-left-color: #f59e0b;
-  }
-  &.added {
-    background: #f0fdf4;
-    border-left-color: #22c55e;
-  }
-  &.removed {
-    background: #fff1f2;
-    border-left-color: #f43f5e;
-  }
-}
-
-.di-name {
+.dr-title {
   display: block;
-  font-size: 26rpx;
+  font-size: 25rpx;
   font-weight: 700;
-  color: #0f172a;
 }
 
-.di-summary {
+.dr-sub {
   display: block;
   font-size: 22rpx;
-  color: #475569;
+  color: #6e6e73;
   margin-top: 4rpx;
 }
 
-.di-change-row {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 6rpx;
-  font-size: 22rpx;
-  margin-top: 6rpx;
-}
-
-.di-field {
-  font-weight: 600;
-  color: #92400e;
-}
-
-.di-before {
-  text-decoration: line-through;
-  color: #94a3b8;
-}
-
-.di-arrow {
-  color: #f59e0b;
-  font-weight: 700;
-}
-
-.di-after {
-  color: #b45309;
-  font-weight: 700;
-}
-
-.di-shield {
+.shield-hint {
   display: block;
-  font-size: 20rpx;
-  color: #059669;
-  margin-top: 6rpx;
+  font-size: 22rpx;
+  color: #1b8a39;
+  margin-bottom: 16rpx;
 }
 
-.merge-switches {
-  background: #f8fafc;
-  border-radius: 16rpx;
-  padding: 8rpx 18rpx;
-  margin-top: 8rpx;
+/* ============ Apple Spring Keyframes ============ */
+@keyframes pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(52, 199, 89, 0.55);
+  }
+  70% {
+    box-shadow: 0 0 0 14rpx rgba(52, 199, 89, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(52, 199, 89, 0);
+  }
 }
 
-.switch-row {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 12rpx 0;
+@keyframes hero-enter {
+  from {
+    opacity: 0;
+    transform: translateY(18rpx) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0) scale(1);
+  }
 }
 
-.sw-label {
-  font-size: 24rpx;
-  color: #334155;
+@keyframes card-rise {
+  from {
+    opacity: 0;
+    transform: translateY(20rpx);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+.anim-card-rise {
+  animation: card-rise 0.42s cubic-bezier(0.22, 1, 0.36, 1) both;
+}
+
+.anim-fade-in {
+  animation: fade-in 0.28s ease both;
+}
+
+@keyframes fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes sheet-up {
+  from {
+    transform: translateY(100%);
+  }
+  to {
+    transform: translateY(0);
+  }
+}
+
+@keyframes slide-from-right {
+  from {
+    opacity: 0.45;
+    transform: translateX(36rpx);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
+}
+
+@keyframes slide-from-left {
+  from {
+    opacity: 0.45;
+    transform: translateX(-36rpx);
+  }
+  to {
+    opacity: 1;
+    transform: translateX(0);
+  }
 }
 </style>

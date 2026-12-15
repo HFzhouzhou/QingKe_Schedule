@@ -11,71 +11,62 @@
     {
       "path": "pages/import/index",
       "style": {
-        "navigationBarTitleText": "全校教务与同步",
-        "navigationBarBackgroundColor": "#F7F9FC",
-        "navigationBarTextStyle": "black"
-      }
-    },
-    {
-      "path": "pages/tools/index",
-      "style": {
-        "navigationBarTitleText": "提醒与学习工具",
-        "navigationBarBackgroundColor": "#F7F9FC",
-        "navigationBarTextStyle": "black"
+        "navigationStyle": "custom",
+        "navigationBarTitleText": "教务同步"
       }
     },
     {
       "path": "pages/profile/index",
       "style": {
-        "navigationBarTitleText": "三端互通与设置",
-        "navigationBarBackgroundColor": "#F7F9FC",
-        "navigationBarTextStyle": "black"
+        "navigationStyle": "custom",
+        "navigationBarTitleText": "设置"
+      }
+    },
+    {
+      "path": "pages/webview-sync/index",
+      "style": {
+        "navigationStyle": "custom",
+        "navigationBarTitleText": "教务网页识别"
       }
     },
     {
       "path": "pages/course-edit/index",
       "style": {
         "navigationBarTitleText": "编辑课程",
-        "navigationBarBackgroundColor": "#FFFFFF",
+        "navigationBarBackgroundColor": "#F5F5F7",
         "navigationBarTextStyle": "black"
       }
     },
     {
-      "path": "pages/webview-sync/index",
+      "path": "pages/tools/index",
       "style": {
-        "navigationBarTitleText": "教务系统直连同步",
-        "navigationBarBackgroundColor": "#FFFFFF",
+        "navigationBarTitleText": "考试与空课工具",
+        "navigationBarBackgroundColor": "#F5F5F7",
         "navigationBarTextStyle": "black"
       }
     }
   ],
   "tabBar": {
-    "color": "#8B95A5",
-    "selectedColor": "#3B7BFF",
+    "color": "#8E8E93",
+    "selectedColor": "#0071E3",
     "backgroundColor": "#FFFFFF",
     "borderStyle": "white",
     "list": [
       {
         "pagePath": "pages/index/index",
-        "text": "周课表",
+        "text": "课表",
         "iconPath": "static/tabbar/schedule.png",
         "selectedIconPath": "static/tabbar/schedule-active.png"
       },
       {
         "pagePath": "pages/import/index",
-        "text": "教务同步",
+        "text": "同步",
         "iconPath": "static/tabbar/sync.png",
         "selectedIconPath": "static/tabbar/sync-active.png"
       },
       {
-        "pagePath": "pages/tools/index",
-        "text": "提醒工具",
-        "iconPath": "static/tabbar/tools.png",
-        "selectedIconPath": "static/tabbar/tools-active.png"
-      },
-      {
         "pagePath": "pages/profile/index",
-        "text": "我的",
+        "text": "设置",
         "iconPath": "static/tabbar/profile.png",
         "selectedIconPath": "static/tabbar/profile-active.png"
       }
@@ -84,7 +75,7 @@
   "globalStyle": {
     "navigationBarTextStyle": "black",
     "navigationBarTitleText": "轻课表",
-    "navigationBarBackgroundColor": "#F7F9FC",
-    "backgroundColor": "#F7F9FC"
+    "navigationBarBackgroundColor": "#F5F5F7",
+    "backgroundColor": "#F5F5F7"
   }
 }

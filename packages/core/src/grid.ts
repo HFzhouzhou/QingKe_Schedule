@@ -3,11 +3,13 @@ import type {
   FreeTimeSlot,
   GridCourseCard,
   GridSlotCluster,
+  LiveClassStatus,
   Schedule,
   ThemeSettings,
+  TodayClassItem,
 } from './types.js';
 import { getActiveTimeSlots, pickDeterministicColor } from './templates.js';
-import { formatWeeks, isCourseInWeek } from './weeks.js';
+import { formatWeeks, getSemesterWeekInfo, isCourseInWeek } from './weeks.js';
 
 /**
  * Build weekly timetable grid clusters for a specific week number.
@@ -198,5 +200,147 @@ export function getScheduleStats(schedule: Schedule, currentWeek: number): {
     totalCredits: Math.round(totalCredits * 10) / 10,
     thisWeekSessions,
     pendingTodos,
+  };
+}
+
+function hhmmToMinutes(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map((n) => parseInt(n, 10));
+  return (h || 0) * 60 + (m || 0);
+}
+
+/**
+ * Compute real-time Apple-style Live Class Status for the big-screen hero card:
+ * Answers at a glance:
+ *  - What time is it right now?
+ *  - Which class is ongoing right now (+ exact progress % & remaining minutes)?
+ *  - Or how many minutes until the next class and which room to walk to?
+ *  - Complete today's timeline + tomorrow's first class preview!
+ */
+export function getLiveClassStatus(
+  schedule: Schedule,
+  paletteId: ThemeSettings['paletteId'] = 'morandi',
+  now: Date = new Date()
+): LiveClassStatus {
+  const weekInfo = getSemesterWeekInfo(schedule.semesterStartDate, schedule.totalWeeks, now);
+  const weekdayLabels = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+  const nowHH = String(now.getHours()).padStart(2, '0');
+  const nowMM = String(now.getMinutes()).padStart(2, '0');
+  const nowSS = String(now.getSeconds()).padStart(2, '0');
+  const dateText = `${now.getMonth() + 1}月${now.getDate()}日 ${weekdayLabels[now.getDay()]}`;
+
+  const slots = getActiveTimeSlots(schedule);
+  const slotMap = new Map(slots.map((s) => [s.section, s]));
+  const nowMins = now.getHours() * 60 + now.getMinutes();
+
+  const collectDayClasses = (targetDate: Date): TodayClassItem[] => {
+    const info = getSemesterWeekInfo(schedule.semesterStartDate, schedule.totalWeeks, targetDate);
+    if (info.status !== 'in-term') return [];
+    const dow = targetDate.getDay() || 7;
+    const list: TodayClassItem[] = [];
+
+    for (const course of schedule.courses) {
+      const color = course.customColor || pickDeterministicColor(course.fingerprint || course.name, paletteId);
+      const displayName = course.customNickname?.trim() || course.name;
+      for (const session of course.sessions) {
+        if (session.dayOfWeek !== dow) continue;
+        if (!isCourseInWeek(session.weeks, info.rawWeek)) continue;
+        const sSlot = slotMap.get(session.startSection);
+        const eSlot = slotMap.get(session.endSection);
+        if (!sSlot || !eSlot) continue;
+        const startMinutes = hhmmToMinutes(sSlot.startTime);
+        const endMinutes = hhmmToMinutes(eSlot.endTime);
+
+        list.push({
+          courseId: course.id,
+          sessionId: session.id,
+          courseName: course.name,
+          displayName,
+          room: session.room,
+          teacher: session.teacher,
+          color,
+          startSection: session.startSection,
+          endSection: session.endSection,
+          startTime: sSlot.startTime,
+          endTime: eSlot.endTime,
+          startMinutes,
+          endMinutes,
+          status: 'upcoming',
+          progressPct: 0,
+          remainingMinutes: Math.max(0, startMinutes - nowMins),
+        });
+      }
+    }
+
+    list.sort((a, b) => a.startSection - b.startSection || a.startMinutes - b.startMinutes);
+    return list;
+  };
+
+  const tomorrow = new Date(now.getFullYear(), now.getMonth(), now.getDate() + 1);
+  const tomorrowList = collectDayClasses(tomorrow);
+  const tomorrowFirst = tomorrowList[0]
+    ? {
+        courseName: tomorrowList[0].displayName,
+        startTime: tomorrowList[0].startTime,
+        room: tomorrowList[0].room,
+      }
+    : null;
+
+  if (weekInfo.status === 'before-term' || weekInfo.status === 'vacation') {
+    return {
+      mode: weekInfo.status,
+      nowTimeText: `${nowHH}:${nowMM}`,
+      nowSecondsText: nowSS,
+      dateText,
+      weekNumber: weekInfo.clampedWeek,
+      weekLabel: weekInfo.label,
+      activeClass: null,
+      nextClass: null,
+      todayClasses: [],
+      tomorrowFirst,
+    };
+  }
+
+  const todayClasses = collectDayClasses(now);
+  let activeClass: TodayClassItem | null = null;
+  let nextClass: TodayClassItem | null = null;
+
+  for (const item of todayClasses) {
+    if (nowMins >= item.startMinutes && nowMins < item.endMinutes) {
+      item.status = 'ongoing';
+      const dur = Math.max(1, item.endMinutes - item.startMinutes);
+      item.progressPct = Math.min(100, Math.max(0, Math.round(((nowMins - item.startMinutes) / dur) * 100)));
+      item.remainingMinutes = Math.max(1, item.endMinutes - nowMins);
+      if (!activeClass) activeClass = item;
+    } else if (nowMins >= item.endMinutes) {
+      item.status = 'past';
+      item.progressPct = 100;
+      item.remainingMinutes = 0;
+    } else {
+      item.remainingMinutes = item.startMinutes - nowMins;
+      if (!nextClass) {
+        item.status = 'next';
+        nextClass = item;
+      } else {
+        item.status = 'upcoming';
+      }
+    }
+  }
+
+  let mode: LiveClassStatus['mode'] = 'no-class-today';
+  if (activeClass) mode = 'in-class';
+  else if (nextClass) mode = 'upcoming';
+  else if (todayClasses.length > 0) mode = 'done-today';
+
+  return {
+    mode,
+    nowTimeText: `${nowHH}:${nowMM}`,
+    nowSecondsText: nowSS,
+    dateText,
+    weekNumber: weekInfo.clampedWeek,
+    weekLabel: weekInfo.label,
+    activeClass,
+    nextClass,
+    todayClasses,
+    tomorrowFirst,
   };
 }

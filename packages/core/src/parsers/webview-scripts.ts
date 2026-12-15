@@ -1,90 +1,105 @@
 import type { AcademicSystemType } from '../types.js';
 
 /**
- * Generates self-contained, zero-dependency JS extraction scripts injected
- * inside iOS / Android App WebView (`APP-PLUS` native WebView).
+ * Generates a self-contained, zero-dependency adaptive JS extraction script
+ * injected inside iOS / Android App WebView (`APP-PLUS`) or same-origin H5 preview.
  *
- * Compliance & UX design:
+ * Works for ANY school in China — even schools NOT in our built-in directory!
  *  - Detects whether the page is still at Login / CAS / CAPTCHA stage
- *    (if so, notifies the native container to keep WebView visible for manual user auth —
- *    NEVER attempts to crack or bypass CAPTCHAs!).
- *  - Once user reaches the timetable page, extracts raw HTML or JSON directly in-browser
- *    using the student's active session & posts it back via uni.postMessage / QingKeBridge.
+ *    (strictly compliant: hands control to the student to complete login/CAPTCHA manually!).
+ *  - Recursively scans main document + all same-origin iframes (including nested framesets)
+ *    to locate the highest-confidence schedule DOM / TaskActivity script / table!
+ *  - Captures exact `url` & `title` so the app remembers the school's schedule entry
+ *    for 1-tap repeat sync next time!
  */
-export function buildWebViewExtractorScript(systemType: AcademicSystemType): string {
+export function buildWebViewExtractorScript(systemType?: AcademicSystemType): string {
   return `(function() {
   try {
     var href = String(window.location.href || '');
-    var docHtml = document.documentElement ? document.documentElement.outerHTML : '';
-    var hasPasswordInput = !!document.querySelector('input[type="password"]');
-    var hasCaptcha = !!document.querySelector('img[src*="captcha" i], img[src*="verify" i], img[id*="code" i], input[name*="captcha" i], .geetest_holder, #nc_1_wrapper');
+    var pageTitle = String(document.title || '').trim();
 
     function emit(payload) {
       var msg = JSON.stringify(payload);
       if (window.uni && typeof window.uni.postMessage === 'function') {
         window.uni.postMessage({ data: payload });
-      } else if (window.plus && window.plus.webview) {
-        window.parent.postMessage(msg, '*');
       } else if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.QingKeBridge) {
         window.webkit.messageHandlers.QingKeBridge.postMessage(msg);
       } else if (window.QingKeBridge && typeof window.QingKeBridge.postMessage === 'function') {
         window.QingKeBridge.postMessage(msg);
-      } else {
-        window.parent.postMessage(msg, '*');
+      } else if (window.parent && window.parent !== window) {
+        window.parent.postMessage(payload, '*');
       }
     }
 
-    if (hasPasswordInput || hasCaptcha) {
+    function scoreHtml(html) {
+      if (!html) return 0;
+      var s = 0;
+      if (/new\\s+TaskActivity\\s*\\(/i.test(html)) s += 100;
+      if (/kbgrid_table_0|timetable_con/i.test(html)) s += 95;
+      if (/id=["']Table1["']/i.test(html) && /\\{第?\\d+/.test(html)) s += 95;
+      if (/class=["'][^"']*kbcontent/i.test(html) || /id=["']kbtable["']/i.test(html)) s += 95;
+      if (/Pri_StuSel|kingosoft/i.test(html)) s += 85;
+      if (/<table[\\s\\S]*星期一|周一/i.test(html)) s += 60;
+      if (/第[一二三四五六七八九十1-9].*节/.test(html)) s += 20;
+      return s;
+    }
+
+    var bestHtml = document.documentElement ? document.documentElement.outerHTML : '';
+    var bestScore = scoreHtml(bestHtml);
+    var bestUrl = href;
+
+    function scanFrames(win, depth) {
+      if (depth > 3) return;
+      var list = [];
+      try { list = win.document.querySelectorAll('iframe, frame'); } catch (e) { return; }
+      for (var i = 0; i < list.length; i++) {
+        try {
+          var childWin = list[i].contentWindow;
+          var childDoc = list[i].contentDocument || (childWin && childWin.document);
+          if (childDoc && childDoc.documentElement) {
+            var h = childDoc.documentElement.outerHTML;
+            var sc = scoreHtml(h);
+            if (sc > bestScore) {
+              bestScore = sc;
+              bestHtml = h;
+              bestUrl = String(childWin.location.href || href);
+            }
+            scanFrames(childWin, depth + 1);
+          }
+        } catch (e) {}
+      }
+    }
+
+    scanFrames(window, 0);
+
+    var hasPasswordInput = !!document.querySelector('input[type="password"]');
+    var hasCaptcha = !!document.querySelector('img[src*="captcha" i], img[src*="verify" i], input[name*="captcha" i], .geetest_holder');
+
+    if (bestScore < 50 && (hasPasswordInput || hasCaptcha)) {
       emit({
         type: 'AUTH_REQUIRED',
         url: href,
+        title: pageTitle,
         hasCaptcha: hasCaptcha,
-        message: hasCaptcha
-          ? '检测到教务系统登录或安全验证码，请手动完成验证后点击“提取课表”'
-          : '请先完成学校教务系统登录'
+        message: '检测到登录或验证码页面，请先手动登录并进入【个人课表】页面后再点击识别'
       });
       return;
     }
 
-    var systemType = ${JSON.stringify(systemType)};
-    var extracted = '';
-    var format = 'html';
-
-    // 1. Check iframe documents (many older 正方/青果/强智 portals render schedule inside an iframe)
-    var frames = document.querySelectorAll('iframe');
-    for (var i = 0; i < frames.length; i++) {
-      try {
-        var fDoc = frames[i].contentDocument || frames[i].contentWindow.document;
-        if (fDoc && fDoc.documentElement) {
-          var fHtml = fDoc.documentElement.outerHTML;
-          if (/kbgrid_table_0|Table1|kbtable|kbcontent|TaskActivity|Pri_StuSel/i.test(fHtml)) {
-            extracted = fHtml;
-            break;
-          }
-        }
-      } catch (e) {}
-    }
-
-    // 2. Fallback to current document HTML
-    if (!extracted) {
-      extracted = docHtml;
-    }
-
-    var looksLikeSchedule = /kbgrid_table_0|timetable_con|Table1|kbtable|kbcontent|TaskActivity|xskcb|selectCourseList|星期一|周一/i.test(extracted);
-
     emit({
-      type: looksLikeSchedule ? 'SCHEDULE_EXTRACTED' : 'NAVIGATE_HINT',
-      systemType: systemType,
-      format: format,
-      url: href,
-      title: document.title || '',
-      content: looksLikeSchedule ? extracted : '',
-      message: looksLikeSchedule
-        ? '已识别到当前页面课表数据，正在解析并对比变更...'
-        : '请先在教务系统中点开【个人课表 / 学期课表】页面，再点击下方提取按钮'
+      type: bestScore >= 40 ? 'SCHEDULE_EXTRACTED' : 'NAVIGATE_HINT',
+      systemType: ${JSON.stringify(systemType || 'generic-table')},
+      url: bestUrl,
+      portalUrl: href,
+      title: pageTitle,
+      score: bestScore,
+      content: bestScore >= 40 ? bestHtml : '',
+      message: bestScore >= 40
+        ? '已自动捕获当前页面课表结构，正在智能识别...'
+        : '当前页未检测到课表表格，请先在教务系统中点开【学期课表 / 个人课表】页再试'
     });
   } catch (err) {
-    console.error('[QingKeExtractor]', err);
+    console.error('[QingKeAdaptiveExtractor]', err);
   }
 })();`;
 }

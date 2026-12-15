@@ -10,6 +10,7 @@ import {
   formatWeeks,
   generateUpcomingReminders,
   getDefaultReminderSettings,
+  getLiveClassStatus,
   getSemesterWeekInfo,
   groupParsedIntoCourses,
   mergeScheduleSafely,
@@ -311,5 +312,65 @@ describe('@qingke/core - Weekly Grid, Free Slots, Reminders & School Search', ()
     assert.ok(searchSchools('清华').some((s) => s.id === 'thu'));
     assert.ok(searchSchools('正方').length >= 10);
     assert.ok(searchSchools('高中').some((s) => s.id === 'universal-k12'));
+  });
+
+  it('adaptively parses unknown custom-school HTML timetable with rowspan/colspan & auto-detects school name', () => {
+    const unknownSchoolHtml = `
+      <html>
+        <head><title>星河理工大学教务管理系统 - 个人课表</title></head>
+        <body>
+          <table><tr><td>导航菜单</td></tr></table>
+          <table border="1">
+            <tr><th>节次</th><th>星期一</th><th>星期二</th><th>星期三</th><th>星期四</th><th>星期五</th></tr>
+            <tr>
+              <td>第1节</td>
+              <td rowspan="2">量子计算导论<br>1-16周<br>@科研楼B401<br>林教授</td>
+              <td></td>
+              <td rowspan="2">概率论与数理统计<br>1-15周(单)<br>明德楼305<br>周老师</td>
+              <td></td>
+              <td></td>
+            </tr>
+            <tr>
+              <td>第2节</td>
+              <td>大学语文<br>2-16周(双)<br>文学院102<br>吴老师</td>
+              <td></td>
+              <td></td>
+            </tr>
+          </table>
+        </body>
+      </html>`;
+    const res = defaultParserRegistry.parseAuto({ content: unknownSchoolHtml });
+    assert.equal(res.success, true);
+    assert.equal(res.courses.length, 3);
+    const qc = res.courses.find((c) => c.name === '量子计算导论')!;
+    assert.equal(qc.dayOfWeek, 1);
+    assert.equal(qc.startSection, 1);
+    assert.equal(qc.endSection, 2);
+    assert.equal(qc.room, '科研楼B401');
+    const chinese = res.courses.find((c) => c.name === '大学语文')!;
+    assert.equal(chinese.dayOfWeek, 2); // Properly aligned to Tuesday despite Mon rowspan=2!
+    assert.equal(chinese.startSection, 2);
+    assert.equal(chinese.endSection, 2);
+    assert.equal(res.detectedMeta?.schoolName, '星河理工大学');
+  });
+
+  it('computes real-time Apple Live Class Status accurately (in-class, upcoming, done-today)', () => {
+    const demo = createStarterDemoSchedule('u_live', new Date(2026, 8, 7));
+    demo.semesterStartDate = '2026-09-07'; // Mon Week 1 (MATH101 is Mon 08:00-09:40, ENG103 is Mon 14:00-15:40)
+
+    const inClass = getLiveClassStatus(demo, 'morandi', new Date(2026, 8, 7, 8, 50, 15));
+    assert.equal(inClass.mode, 'in-class');
+    assert.equal(inClass.activeClass?.courseName, '高等数学(上)');
+    assert.equal(inClass.activeClass?.progressPct, 50);
+    assert.equal(inClass.activeClass?.remainingMinutes, 50);
+    assert.equal(inClass.nextClass?.courseName, '大学英语视听说');
+
+    const beforeFirst = getLiveClassStatus(demo, 'morandi', new Date(2026, 8, 7, 7, 30, 0));
+    assert.equal(beforeFirst.mode, 'upcoming');
+    assert.equal(beforeFirst.nextClass?.remainingMinutes, 30);
+
+    const nightDone = getLiveClassStatus(demo, 'morandi', new Date(2026, 8, 7, 21, 0, 0));
+    assert.equal(nightDone.mode, 'done-today');
+    assert.ok(nightDone.tomorrowFirst);
   });
 });

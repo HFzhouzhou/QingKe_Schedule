@@ -39,6 +39,7 @@ export interface PendingSyncState {
   schoolName: string;
   systemType: AcademicSystemType;
   portalUrl?: string;
+  lastScheduleUrl?: string;
   rawContent?: string;
   message: string;
   diff: SyncDiffReport;
@@ -576,6 +577,7 @@ export const useAppStore = defineStore('qingke-app', {
       mode: 'payload' | 'cookie-bridge' | 'simulate-update';
       rawContent?: string;
       portalUrl?: string;
+      lastScheduleUrl?: string;
       cookieHeader?: string;
       systemType?: AcademicSystemType;
       schoolName?: string;
@@ -706,7 +708,11 @@ export const useAppStore = defineStore('qingke-app', {
           }
           parsedInputs = parsed.courses;
           detectedSystem = parsed.systemType;
-          msg = `自动识别【${detectedSystem}】成功，共提取 ${parsed.courses.length} 条排课记录`;
+          const autoName = parsed.detectedMeta?.schoolName;
+          msg = `自适应识别成功（${parsed.courses.length} 条排课）${autoName ? ` · ${autoName}` : ''}`;
+          if (autoName && (!params.schoolName || params.schoolName === '自定义学校教务')) {
+            params.schoolName = autoName;
+          }
         }
 
         const incomingCourses = groupParsedIntoCourses(parsedInputs, sch.id, 'official');
@@ -714,9 +720,10 @@ export const useAppStore = defineStore('qingke-app', {
 
         const state: PendingSyncState = {
           mode: params.mode,
-          schoolName: resolvedSchool,
+          schoolName: params.schoolName || resolvedSchool,
           systemType: detectedSystem,
           portalUrl: params.portalUrl || sch.schoolBinding?.portalUrl,
+          lastScheduleUrl: params.lastScheduleUrl || params.portalUrl || sch.schoolBinding?.lastScheduleUrl,
           rawContent: params.rawContent,
           message: msg,
           diff,
@@ -753,7 +760,8 @@ export const useAppStore = defineStore('qingke-app', {
         schoolName: pending.schoolName,
         systemType: pending.systemType,
         portalUrl: pending.portalUrl || sch.schoolBinding?.portalUrl || '',
-        adapterVersion: '2026.12.1',
+        lastScheduleUrl: pending.lastScheduleUrl || pending.portalUrl || sch.schoolBinding?.lastScheduleUrl || '',
+        adapterVersion: '2026.12.2',
         lastSyncedAt: nowIso,
       };
       sch.version += 1;

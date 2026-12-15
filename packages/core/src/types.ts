@@ -84,6 +84,7 @@ export interface SchoolBinding {
   schoolName: string;
   systemType: AcademicSystemType;
   portalUrl: string;
+  lastScheduleUrl?: string;
   studentId?: string;
   academicYear?: string; // e.g. "2026-2027"
   termCode?: string; // e.g. "1" or "2"
@@ -290,4 +291,40 @@ export interface ScheduledReminder {
   courseName?: string;
   room?: string;
   leadMinutes?: number;
+}
+
+export interface TodayClassItem {
+  courseId: string;
+  sessionId: string;
+  courseName: string;
+  displayName: string;
+  room: string;
+  teacher: string;
+  color: string;
+  startSection: number;
+  endSection: number;
+  startTime: string; // HH:mm
+  endTime: string; // HH:mm
+  startMinutes: number;
+  endMinutes: number;
+  status: 'past' | 'ongoing' | 'next' | 'upcoming';
+  progressPct: number; // 0..100 when ongoing
+  remainingMinutes: number; // minutes left until end (ongoing) or start (next/upcoming)
+}
+
+export interface LiveClassStatus {
+  mode: 'in-class' | 'upcoming' | 'done-today' | 'no-class-today' | 'vacation' | 'before-term';
+  nowTimeText: string; // HH:mm
+  nowSecondsText: string; // ss
+  dateText: string; // 12月15日 周二
+  weekNumber: number;
+  weekLabel: string;
+  activeClass: TodayClassItem | null;
+  nextClass: TodayClassItem | null;
+  todayClasses: TodayClassItem[];
+  tomorrowFirst: {
+    courseName: string;
+    startTime: string;
+    room: string;
+  } | null;
 }
