@@ -30,12 +30,23 @@
       <!-- #endif -->
 
       <!-- #ifdef H5 -->
+      <view v-if="iframeLoading" class="iframe-loading">
+        <view class="spinner" />
+        <text class="loading-text">正在加载教务页面...</text>
+      </view>
       <iframe
+        v-if="activeIframeSrc"
         id="qingke-portal-frame"
         class="h5-iframe"
         :src="activeIframeSrc"
         frameborder="0"
+        @load="onIframeLoad"
       />
+      <view v-else class="mp-notice-card">
+        <text class="mp-title">请输入学校教务网址</text>
+        <text class="mp-desc">在顶部地址栏输入任意学校教务网址点「前往」，或点下方快速体验演示教务门户。</text>
+        <view class="mp-btn" @tap="loadDemoPortal">✨ 打开演示教务门户</view>
+      </view>
       <!-- #endif -->
 
       <!-- #ifdef MP-WEIXIN -->
@@ -146,6 +157,8 @@ const systemType = ref<AcademicSystemType>('generic-table');
 const lastLoadedUrl = ref('');
 const lastLoadedTitle = ref('');
 const extracting = ref(false);
+const iframeLoading = ref(false);
+const portalSid = ref(`s_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`);
 const showPasteFallback = ref(false);
 const manualHtml = ref('');
 const statusHint = ref('登录并进入【个人课表】页面后，点击下方蓝色按钮即可自适应识别');
@@ -154,26 +167,53 @@ const activeIframeSrc = computed(() => {
   const u = activeNativeUrl.value.trim();
   if (!u) return '';
   const serverBase = getServerBaseUrl();
-  // Demo portal or same-origin URL loads directly without double proxy
-  if (u.includes('/api/portal/demo-school') || u.startsWith('/api/portal/')) {
-    return u;
+  // Demo portal always resolves against current active server origin
+  const demoIdx = u.indexOf('/api/portal/demo-school');
+  if (demoIdx >= 0) {
+    return `${serverBase}${u.slice(demoIdx)}`;
   }
-  return `${serverBase}/api/portal/browse?url=${encodeURIComponent(u)}`;
+  if (u.startsWith('/api/portal/')) {
+    return `${serverBase}${u}`;
+  }
+  return `${serverBase}/api/portal/browse?sid=${encodeURIComponent(portalSid.value)}&url=${encodeURIComponent(u)}`;
 });
 
+function safeDecode(val: unknown): string {
+  if (!val) return '';
+  const s = String(val);
+  try {
+    return decodeURIComponent(s);
+  } catch {
+    return s;
+  }
+}
+
 onLoad((query) => {
-  const rawUrl = query?.url ? decodeURIComponent(String(query.url)) : '';
-  schoolName.value = query?.school ? decodeURIComponent(String(query.school)) : '';
+  const rawUrl = safeDecode(query?.url);
+  schoolName.value = safeDecode(query?.school);
   systemType.value = (query?.system as AcademicSystemType) || 'generic-table';
   if (rawUrl) {
     addressBarUrl.value = rawUrl;
     activeNativeUrl.value = rawUrl;
     lastLoadedUrl.value = rawUrl;
+    iframeLoading.value = true;
   }
   if (query?.fast === '1') {
     statusHint.value = '已直达上次记住的学校教务入口，核对页面显示课表后点击下方按钮即可快速更新';
   }
 });
+
+function onIframeLoad() {
+  iframeLoading.value = false;
+}
+
+function loadDemoPortal() {
+  const demoUrl = `${getServerBaseUrl()}/api/portal/demo-school?page=login`;
+  addressBarUrl.value = demoUrl;
+  activeNativeUrl.value = demoUrl;
+  lastLoadedUrl.value = demoUrl;
+  iframeLoading.value = true;
+}
 
 // Listen to H5 iframe postMessage events from our portal bridge
 function handleWindowMessage(ev: MessageEvent) {
@@ -181,6 +221,7 @@ function handleWindowMessage(ev: MessageEvent) {
   if (!data || typeof data !== 'object') return;
 
   if (data.type === 'QINGKE_PAGE_LOADED') {
+    iframeLoading.value = false;
     if (data.url) {
       lastLoadedUrl.value = String(data.url);
       if (!String(data.url).includes('/api/portal/browse')) {
@@ -234,6 +275,7 @@ function navigateToUrl() {
   }
   activeNativeUrl.value = u;
   lastLoadedUrl.value = u;
+  iframeLoading.value = true;
   statusHint.value = '页面加载中… 进入课表页后点击底部按钮自适应识别';
 }
 
@@ -497,16 +539,52 @@ async function applyRecognizedSchedule() {
 
 .viewport-wrap {
   flex: 1;
+  min-height: 0;
   position: relative;
   overflow: hidden;
   background: #ffffff;
 }
 
 .h5-iframe {
+  position: absolute;
+  top: 0;
+  left: 0;
   width: 100%;
   height: 100%;
   border: none;
   display: block;
+}
+
+.iframe-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  background: rgba(255, 255, 255, 0.9);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 16rpx;
+}
+
+.spinner {
+  width: 52rpx;
+  height: 52rpx;
+  border-radius: 50%;
+  border: 6rpx solid rgba(0, 113, 227, 0.18);
+  border-top-color: #0071e3;
+  animation: spin 0.8s linear infinite;
+}
+
+.loading-text {
+  font-size: 24rpx;
+  color: #6e6e73;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
 }
 
 .mp-notice-card {
@@ -590,20 +668,24 @@ async function applyRecognizedSchedule() {
 /* ============ Confirmation & Paste Sheets ============ */
 .sheet-mask {
   position: fixed;
-  inset: 0;
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
   background: rgba(0, 0, 0, 0.42);
   backdrop-filter: blur(6px);
-  z-index: 200;
+  z-index: 2000;
   display: flex;
   align-items: flex-end;
 }
 
 .apple-sheet {
   width: 100%;
-  max-height: 80vh;
+  max-height: 84vh;
   background: #ffffff;
   border-radius: 38rpx 38rpx 0 0;
-  padding: 16rpx 30rpx 44rpx;
+  padding: 18rpx 30rpx calc(60rpx + env(safe-area-inset-bottom));
+  overflow-y: auto;
   animation: up 0.32s cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 

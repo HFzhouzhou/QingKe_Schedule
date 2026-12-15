@@ -2225,10 +2225,13 @@ onShareAppMessage(() => ({
 /* ============ Apple Spring Bottom Sheets ============ */
 .sheet-mask {
   position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.38);
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.42);
   backdrop-filter: blur(6px);
-  z-index: 100;
+  z-index: 2000;
   display: flex;
   align-items: flex-end;
   animation: fade-in 0.22s ease both;
@@ -2236,10 +2239,10 @@ onShareAppMessage(() => ({
 
 .apple-sheet {
   width: 100%;
-  max-height: 80vh;
+  max-height: 84vh;
   background: #ffffff;
   border-radius: 40rpx 40rpx 0 0;
-  padding: 16rpx 32rpx 46rpx;
+  padding: 18rpx 32rpx calc(64rpx + env(safe-area-inset-bottom));
   overflow-y: auto;
   animation: sheet-up 0.36s cubic-bezier(0.22, 1, 0.36, 1) both;
 }

@@ -600,10 +600,13 @@ function goExtraTools() {
 
 .modal-mask {
   position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.42);
+  top: 0;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  background: rgba(0, 0, 0, 0.45);
   backdrop-filter: blur(6px);
-  z-index: 100;
+  z-index: 2000;
   display: flex;
   align-items: center;
   justify-content: center;
