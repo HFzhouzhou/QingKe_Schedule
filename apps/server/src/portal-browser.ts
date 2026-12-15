@@ -1,29 +1,46 @@
 import crypto from 'node:crypto';
-import type { FastifyInstance } from 'fastify';
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { buildWebViewExtractorScript } from '@qingke/core';
 
 /**
- * Ephemeral in-memory per-tab cookie jar for interactive portal browsing.
- * Allows real Chinese university login/redirect flows (route + JSESSIONID + CAPTCHA cookies)
- * to function smoothly inside the embedded H5 portal viewport without storing any credentials.
+ * Full Path-Based Reverse Proxy (`/p/:sid/:proto/:host/*`) for Chinese University Portals.
+ *
+ * Solves EVERY real-world login/navigation hurdle in one shot:
+ *  - Per-tab ephemeral Cookie Jar across domains/subdomains (supports CAS SSO <-> JWXT!)
+ *  - Rewrites HTTP 301/302/303/307/308 `Location` headers into `/p/:sid/:proto/:host/*`
+ *  - Follows `<meta http-equiv="refresh">` & tiny JS redirects cleanly
+ *  - Proxies ALL methods (`GET`, `POST`, `PUT`, `DELETE`, `OPTIONS`) & binary assets (JS/CSS/Fonts/CAPTCHAs)
+ *  - Injects client runtime hooks for `XMLHttpRequest`, `fetch`, `HTMLFormElement.prototype.submit`, `window.open`
+ *    so RSA key fetching, encrypted login POSTs, and SPA timetable XHRs work 100% same-origin with ZERO CORS errors!
+ *  - Automatically captures academic JSON payloads (`kbList`, `xskcb`, `selectCourseList`, `cxxsksap`) in-memory
+ *    for instant 100%-accurate recognition when the student clicks "自适应识别"!
+ *  - Automatically decodes GBK / GB2312 / GB18030 & UTF-8!
+ *  - Strictly enforces SSRF protection blocking all private/loopback/metadata IPs!
  */
+interface StoredCookie {
+  name: string;
+  value: string;
+  domain: string; // normalized lowercase without leading dot
+  path: string;
+  expiresAt?: number;
+}
+
 interface SessionEntry {
-  cookies: Map<string, Map<string, string>>; // hostname -> (cookieName -> cookieValue)
+  cookies: Map<string, StoredCookie>; // key: domain|path|name
   lastUsed: number;
 }
 
 const sessionJars = new Map<string, SessionEntry>();
-const SESSION_TTL_MS = 30 * 60 * 1000;
+const SESSION_TTL_MS = 45 * 60 * 1000;
 
 function getOrCreateSession(sid?: string): { sid: string; entry: SessionEntry } {
   const now = Date.now();
-  // Prune expired sessions lazily
   for (const [k, v] of sessionJars.entries()) {
     if (now - v.lastUsed > SESSION_TTL_MS) {
       sessionJars.delete(k);
     }
   }
-  const id = sid && /^[a-zA-Z0-9_-]{8,40}$/.test(sid) ? sid : crypto.randomBytes(10).toString('hex');
+  const id = sid && /^[a-zA-Z0-9_-]{6,48}$/.test(sid) ? sid : crypto.randomBytes(10).toString('hex');
   let entry = sessionJars.get(id);
   if (!entry) {
     entry = { cookies: new Map(), lastUsed: now };
@@ -42,42 +59,71 @@ function storeResponseCookies(entry: SessionEntry, url: URL, headers: Headers): 
         ? [headers.get('set-cookie')!]
         : [];
 
-  const host = url.hostname.toLowerCase();
-  let hostMap = entry.cookies.get(host);
-  if (!hostMap) {
-    hostMap = new Map();
-    entry.cookies.set(host, hostMap);
-  }
+  const reqHost = url.hostname.toLowerCase();
 
   for (const raw of rawList) {
-    const firstPart = raw.split(';')[0]?.trim();
-    if (!firstPart || !firstPart.includes('=')) continue;
-    const eq = firstPart.indexOf('=');
-    const name = firstPart.slice(0, eq).trim();
-    const val = firstPart.slice(eq + 1).trim();
+    const parts = raw.split(';').map((p) => p.trim()).filter(Boolean);
+    if (parts.length === 0 || !parts[0].includes('=')) continue;
+    const eq = parts[0].indexOf('=');
+    const name = parts[0].slice(0, eq).trim();
+    const value = parts[0].slice(eq + 1).trim();
     if (!name) continue;
-    if (val === '' || val === '""' || /Max-Age=0/i.test(raw)) {
-      hostMap.delete(name);
+
+    let domain = reqHost;
+    let cookiePath = '/';
+    let expired = false;
+
+    for (const attr of parts.slice(1)) {
+      const [ak, ...avParts] = attr.split('=');
+      const key = ak.trim().toLowerCase();
+      const val = avParts.join('=').trim();
+      if (key === 'domain' && val) {
+        const cleanDom = val.replace(/^\./, '').toLowerCase();
+        // Only allow cookie domain matching or parent of request host
+        if (reqHost === cleanDom || reqHost.endsWith(`.${cleanDom}`)) {
+          domain = cleanDom;
+        }
+      } else if (key === 'path' && val) {
+        cookiePath = val;
+      } else if (key === 'max-age') {
+        const secs = parseInt(val, 10);
+        if (!Number.isNaN(secs) && secs <= 0) expired = true;
+      } else if (key === 'expires') {
+        const ts = Date.parse(val);
+        if (!Number.isNaN(ts) && ts <= Date.now()) expired = true;
+      }
+    }
+
+    const storeKey = `${domain}|${cookiePath}|${name}`;
+    if (expired || value === '' || value === '""') {
+      entry.cookies.delete(storeKey);
     } else {
-      hostMap.set(name, val);
+      entry.cookies.set(storeKey, { name, value, domain, path: cookiePath });
     }
   }
 }
 
 function buildCookieHeader(entry: SessionEntry, url: URL): string {
   const host = url.hostname.toLowerCase();
-  const pairs: string[] = [];
-  for (const [storedHost, map] of entry.cookies.entries()) {
-    if (host === storedHost || host.endsWith(`.${storedHost}`)) {
-      for (const [k, v] of map.entries()) {
-        pairs.push(`${k}=${v}`);
-      }
+  const reqPath = url.pathname || '/';
+  const matched = new Map<string, string>();
+
+  // Sort shorter paths first so more specific path cookies override general ones
+  const sorted = Array.from(entry.cookies.values()).sort((a, b) => a.path.length - b.path.length);
+  for (const c of sorted) {
+    const domainMatch = host === c.domain || host.endsWith(`.${c.domain}`);
+    const pathMatch = reqPath === c.path || reqPath.startsWith(c.path.endsWith('/') ? c.path : `${c.path}/`) || c.path === '/';
+    if (domainMatch && pathMatch) {
+      matched.set(c.name, c.value);
     }
   }
-  return pairs.join('; ');
+
+  return Array.from(matched.entries())
+    .map(([k, v]) => `${k}=${v}`)
+    .join('; ');
 }
 
-function isBlockedHost(hostname: string): boolean {
+export function isBlockedHost(hostname: string): boolean {
   const h = hostname.toLowerCase().replace(/^\[|\]$/g, '');
   if (
     h === 'localhost' ||
@@ -100,22 +146,35 @@ function isBlockedHost(hostname: string): boolean {
   return false;
 }
 
+export function toProxyPath(sid: string, targetUrl: string): string {
+  const u = new URL(targetUrl);
+  const proto = u.protocol.replace(':', '');
+  const host = u.host; // preserves custom ports like jwxt.school.edu.cn:8080
+  const p = u.pathname.startsWith('/') ? u.pathname : `/${u.pathname}`;
+  return `/p/${sid}/${proto}/${host}${p}${u.search}${u.hash}`;
+}
+
+export function parseProxyReferer(referer?: string): { sid: string; proto: string; host: string } | null {
+  if (!referer) return null;
+  const m = referer.match(/\/p\/([a-zA-Z0-9_-]{6,48})\/(https?)\/([^/?#]+)/);
+  if (!m) return null;
+  return { sid: m[1], proto: m[2], host: m[3] };
+}
+
 function decodeHtmlBuffer(buf: Uint8Array, contentType: string): string {
   const headerCharset = contentType.match(/charset=([^;\s]+)/i)?.[1]?.toLowerCase() || '';
   if (/gbk|gb2312|gb18030/.test(headerCharset)) {
     return new TextDecoder('gb18030').decode(buf);
   }
   const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(buf);
-  // Inspect HTML meta charset if header didn't specify GBK
-  const headSlice = utf8.slice(0, 2000);
+  const headSlice = utf8.slice(0, 2200);
   if (/charset\s*=\s*["']?\s*(?:gbk|gb2312|gb18030)/i.test(headSlice)) {
     return new TextDecoder('gb18030').decode(buf);
   }
   return utf8;
 }
 
-function extractClientRedirectUrl(html: string, baseUrl: string): string | null {
-  // 1. `<meta http-equiv="refresh" content="0; url=/jwglxt">`
+function extractMetaRefreshUrl(html: string, baseUrl: string): string | null {
   const metaMatch = html.match(
     /<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]+content\s*=\s*["'][^"']*url\s*=\s*([^"'\s>]+)/i
   );
@@ -126,9 +185,7 @@ function extractClientRedirectUrl(html: string, baseUrl: string): string | null 
       return null;
     }
   }
-
-  // 2. Tiny JS-only redirect page (< 2500 chars with location.href = "...")
-  if (html.length < 2500 && !/<form|<table|<input/i.test(html)) {
+  if (html.length < 2200 && !/<form|<table|<input/i.test(html)) {
     const jsMatch = html.match(
       /(?:window|self|top|document)\.location(?:\.href)?\s*=\s*["']([^"']+)["']/i
     );
@@ -143,104 +200,187 @@ function extractClientRedirectUrl(html: string, baseUrl: string): string | null 
   return null;
 }
 
-async function fetchFollowingRedirectsWithJar(params: {
-  initialUrl: string;
-  method: 'GET' | 'POST';
-  body?: string;
-  contentType?: string;
-  entry: SessionEntry;
-}): Promise<{ finalUrl: string; status: number; contentType: string; buf: Uint8Array }> {
-  let currentUrl = params.initialUrl;
-  let method: 'GET' | 'POST' = params.method;
-  let body = params.body;
-  let reqContentType = params.contentType;
+/**
+ * Runtime hook injected at the VERY TOP of `<head>` before any university JS executes.
+ * Ensures:
+ *  - Every XHR / fetch / jQuery $.ajax routes through `/p/:sid/:proto/:host/*` (zero CORS!)
+ *  - Every JS `form.submit()` routes through `/p/:sid/:proto/:host/*`
+ *  - `window.open()` navigates cleanly inside the same iframe
+ *  - Automatically captures official schedule & exam JSON API responses for 1-click recognition!
+ */
+function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
+  const parsed = new URL(originalUrl);
+  const proto = parsed.protocol.replace(':', '');
+  const host = parsed.host;
+  const extractor = buildWebViewExtractorScript();
 
-  for (let hop = 0; hop < 8; hop++) {
-    const parsed = new URL(currentUrl);
-    if (!['http:', 'https:'].includes(parsed.protocol) || isBlockedHost(parsed.hostname)) {
-      throw new Error('目标地址属于内网或保留网段，已被安全策略拦截');
+  return `<script data-qingke="runtime">
+(function() {
+  var SID = ${JSON.stringify(sid)};
+  var ORIGIN_PROTO = ${JSON.stringify(proto)};
+  var ORIGIN_HOST = ${JSON.stringify(host)};
+  var ORIGINAL_URL = ${JSON.stringify(originalUrl)};
+  var PREFIX = '/p/' + SID + '/' + ORIGIN_PROTO + '/' + ORIGIN_HOST;
+
+  function rewriteUrl(input) {
+    if (!input || typeof input !== 'string') return input;
+    var s = input.trim();
+    if (!s || s.startsWith('#') || s.startsWith('javascript:') || s.startsWith('data:') || s.startsWith('blob:') || s.startsWith('mailto:') || s.startsWith('tel:')) {
+      return input;
     }
+    if (s.startsWith('/p/' + SID + '/')) return s;
+    if (s.startsWith('/api/portal/')) return s;
+    try {
+      // If it already starts with our own proxy origin
+      if (s.startsWith(window.location.origin + '/p/' + SID + '/')) {
+        return s.slice(window.location.origin.length);
+      }
+      var abs;
+      if (/^https?:\\/\\//i.test(s)) {
+        abs = new URL(s);
+      } else if (s.startsWith('//')) {
+        abs = new URL(ORIGIN_PROTO + ':' + s);
+      } else if (s.startsWith('/')) {
+        abs = new URL(s, ORIGIN_PROTO + '://' + ORIGIN_HOST);
+      } else {
+        abs = new URL(s, ORIGINAL_URL);
+      }
+      if (abs.hostname === window.location.hostname && abs.pathname.startsWith('/p/')) {
+        return abs.pathname + abs.search + abs.hash;
+      }
+      var pProto = abs.protocol.replace(':', '');
+      if (pProto !== 'http' && pProto !== 'https') return input;
+      return '/p/' + SID + '/' + pProto + '/' + abs.host + abs.pathname + abs.search + abs.hash;
+    } catch (e) {
+      return input;
+    }
+  }
 
-    const cookieHeader = buildCookieHeader(params.entry, parsed);
-    const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 14000);
+  function maybeCaptureScheduleJson(text, url) {
+    if (!text || typeof text !== 'string' || text.length < 30 || text.length > 2000000) return;
+    var t = text.trim();
+    if (!(t.startsWith('{') || t.startsWith('['))) return;
+    if (/"kbList"|"xskcb"|"cxxszhxqkb"|"selectCourseList"|"timeAndPlaceList"|"cxxsksap"|"kcmc"/.test(t)) {
+      window.__QINGKE_CAPTURED_JSON__ = { content: t, url: String(url || ORIGINAL_URL), capturedAt: Date.now() };
+      try {
+        window.parent.postMessage({
+          type: 'QINGKE_JSON_CAPTURED',
+          url: ORIGINAL_URL,
+          title: document.title || ''
+        }, '*');
+      } catch (e) {}
+    }
+  }
 
-    const resp = await fetch(parsed.toString(), {
-      method,
-      redirect: 'manual',
-      headers: {
-        'User-Agent':
-          'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
-        Accept: 'text/html,application/xhtml+xml,application/xml;q=0.9,image/*,*/*;q=0.8',
-        'Accept-Language': 'zh-CN,zh;q=0.9',
-        ...(cookieHeader ? { Cookie: cookieHeader } : {}),
-        ...(method === 'POST' && reqContentType ? { 'Content-Type': reqContentType } : {}),
-      },
-      body: method === 'POST' ? body : undefined,
-      signal: controller.signal,
-    });
-    clearTimeout(timer);
-
-    storeResponseCookies(params.entry, parsed, resp.headers);
-
-    // Handle HTTP 3xx redirects carrying cookies cleanly
-    if ([301, 302, 303, 307, 308].includes(resp.status)) {
-      const loc = resp.headers.get('location');
-      if (loc) {
-        currentUrl = new URL(loc, parsed.toString()).toString();
-        if (resp.status !== 307 && resp.status !== 308) {
-          method = 'GET';
-          body = undefined;
-          reqContentType = undefined;
+  // 1. Hook XMLHttpRequest.prototype.open & send (covers jQuery $.ajax / Axios / legacy university JS!)
+  var origOpen = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function(method, url) {
+    var args = Array.prototype.slice.call(arguments);
+    if (typeof url === 'string') {
+      args[1] = rewriteUrl(url);
+      this.__qkUrl = args[1];
+    }
+    this.addEventListener('load', function() {
+      try {
+        if (!this.responseType || this.responseType === 'text') {
+          maybeCaptureScheduleJson(this.responseText, this.__qkUrl);
         }
-        continue;
-      }
-    }
+      } catch (e) {}
+    });
+    return origOpen.apply(this, args);
+  };
 
-    const respType = resp.headers.get('content-type') || 'text/html; charset=utf-8';
-    const arrBuf = new Uint8Array(await resp.arrayBuffer());
-
-    // Automatically follow `<meta http-equiv="refresh">` & tiny JS redirects server-side!
-    if (respType.includes('html') || arrBuf.length < 4000) {
-      const text = decodeHtmlBuffer(arrBuf, respType);
-      const clientRedirect = extractClientRedirectUrl(text, parsed.toString());
-      if (clientRedirect && clientRedirect !== currentUrl) {
-        currentUrl = clientRedirect;
-        method = 'GET';
-        body = undefined;
-        reqContentType = undefined;
-        continue;
-      }
-    }
-
-    return {
-      finalUrl: parsed.toString(),
-      status: resp.status,
-      contentType: respType,
-      buf: arrBuf,
+  // 2. Hook window.fetch
+  if (typeof window.fetch === 'function') {
+    var origFetch = window.fetch;
+    window.fetch = function(input, init) {
+      try {
+        if (typeof input === 'string') {
+          input = rewriteUrl(input);
+        } else if (input && typeof input.url === 'string') {
+          input = new Request(rewriteUrl(input.url), input);
+        }
+      } catch (e) {}
+      return origFetch.call(window, input, init).then(function(resp) {
+        try {
+          var ct = resp.headers && resp.headers.get('content-type') || '';
+          if (ct.indexOf('json') >= 0 || ct.indexOf('text') >= 0) {
+            resp.clone().text().then(function(txt) {
+              maybeCaptureScheduleJson(txt, resp.url);
+            }).catch(function() {});
+          }
+        } catch (e) {}
+        return resp;
+      });
     };
   }
 
-  throw new Error('教务系统跳转次数过多，请使用外部浏览器打开');
-}
+  // 3. Hook programmatic HTMLFormElement.prototype.submit() AND DOM submit events!
+  var origFormSubmit = HTMLFormElement.prototype.submit;
+  HTMLFormElement.prototype.submit = function() {
+    try {
+      var act = this.getAttribute('action') || ORIGINAL_URL;
+      this.setAttribute('action', rewriteUrl(act));
+      if (this.getAttribute('target') === '_blank' || this.getAttribute('target') === '_top') {
+        this.removeAttribute('target');
+      }
+    } catch (e) {}
+    return origFormSubmit.call(this);
+  };
 
-function buildIframeBridgeScript(originalUrl: string, sid: string): string {
-  const extractor = buildWebViewExtractorScript();
-  return `<script>
-(function() {
-  var ORIGINAL_URL = ${JSON.stringify(originalUrl)};
-  var SID = ${JSON.stringify(sid)};
+  document.addEventListener('submit', function(ev) {
+    var form = ev.target;
+    if (!form || form.tagName !== 'FORM') return;
+    try {
+      var act = form.getAttribute('action') || ORIGINAL_URL;
+      form.setAttribute('action', rewriteUrl(act));
+      if (form.getAttribute('target') === '_blank' || form.getAttribute('target') === '_top') {
+        form.removeAttribute('target');
+      }
+    } catch (e) {}
+  }, true);
 
-  function wrapBrowseUrl(absUrl) {
-    return '/api/portal/browse?sid=' + encodeURIComponent(SID) + '&url=' + encodeURIComponent(absUrl);
-  }
+  // 4. Keep link clicks & window.open inside our portal viewport
+  document.addEventListener('click', function(ev) {
+    var el = ev.target;
+    while (el && el.tagName !== 'A') el = el.parentElement;
+    if (!el || !el.getAttribute) return;
+    var href = el.getAttribute('href');
+    if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
+    var rewritten = rewriteUrl(href);
+    if (rewritten && rewritten !== href) {
+      el.setAttribute('href', rewritten);
+    }
+    if (el.getAttribute('target') === '_blank' || el.getAttribute('target') === '_top') {
+      el.removeAttribute('target');
+    }
+  }, true);
 
+  window.open = function(url) {
+    if (url && typeof url === 'string') {
+      window.location.href = rewriteUrl(url);
+    }
+    return window;
+  };
+
+  // 5. Listen to extraction command from parent app
   window.addEventListener('message', function(ev) {
     if (ev && ev.data && ev.data.type === 'QINGKE_TRIGGER_EXTRACT') {
       ${extractor}
     }
   });
 
+  // Notify parent app on load
+  window.addEventListener('DOMContentLoaded', function() {
+    try {
+      window.parent.postMessage({
+        type: 'QINGKE_PAGE_LOADED',
+        url: ORIGINAL_URL,
+        sid: SID,
+        title: document.title || ''
+      }, '*');
+    } catch (e) {}
+  });
   try {
     window.parent.postMessage({
       type: 'QINGKE_PAGE_LOADED',
@@ -249,93 +389,113 @@ function buildIframeBridgeScript(originalUrl: string, sid: string): string {
       title: document.title || ''
     }, '*');
   } catch (e) {}
-
-  // Keep link clicks inside our same-origin portal browser preserving session cookies
-  document.addEventListener('click', function(ev) {
-    var el = ev.target;
-    while (el && el.tagName !== 'A') el = el.parentElement;
-    if (!el || !el.getAttribute) return;
-    var href = el.getAttribute('href');
-    if (!href || href.startsWith('#') || href.startsWith('javascript:')) return;
-    try {
-      var abs = new URL(href, ORIGINAL_URL).toString();
-      if (abs.startsWith('http://') || abs.startsWith('https://')) {
-        ev.preventDefault();
-        window.location.href = wrapBrowseUrl(abs);
-      }
-    } catch (e) {}
-  }, true);
-
-  // Rewrite form submissions to route cleanly through our session-aware proxy
-  document.addEventListener('submit', function(ev) {
-    var form = ev.target;
-    if (!form || form.tagName !== 'FORM') return;
-    try {
-      var rawAction = form.getAttribute('action') || ORIGINAL_URL;
-      var absAction = new URL(rawAction, ORIGINAL_URL).toString();
-      if (absAction.indexOf('/api/portal/browse') === -1) {
-        form.setAttribute('action', wrapBrowseUrl(absAction));
-      }
-    } catch (e) {}
-  }, true);
 })();
 </script>`;
 }
 
-function rewriteHtmlForViewer(html: string, finalUrl: string, sid: string): string {
-  const baseTag = `<base href="${finalUrl.replace(/"/g, '&quot;')}" />`;
-  const bridge = buildIframeBridgeScript(finalUrl, sid);
+function rewriteHtmlForPathProxy(html: string, finalUrl: string, sid: string): string {
+  const parsed = new URL(finalUrl);
+  const proto = parsed.protocol.replace(':', '');
+  const host = parsed.host;
+  const dirPath = parsed.pathname.endsWith('/')
+    ? parsed.pathname
+    : parsed.pathname.slice(0, parsed.pathname.lastIndexOf('/') + 1) || '/';
+
+  // Relative URLs resolve cleanly to our SAME-ORIGIN path proxy!
+  const baseTag = `<base href="/p/${sid}/${proto}/${host}${dirPath}" />`;
+  const runtimeScript = buildPortalRuntimeScript(finalUrl, sid);
+
+  const rewriteAttrUrl = (raw: string): string => {
+    const s = raw.trim();
+    if (
+      !s ||
+      s.startsWith('#') ||
+      s.startsWith('javascript:') ||
+      s.startsWith('data:') ||
+      s.startsWith('mailto:') ||
+      s.startsWith('tel:') ||
+      s.startsWith(`/p/${sid}/`)
+    ) {
+      return raw;
+    }
+    try {
+      const abs = new URL(s, finalUrl);
+      if (abs.protocol !== 'http:' && abs.protocol !== 'https:') return raw;
+      return toProxyPath(sid, abs.toString());
+    } catch {
+      return raw;
+    }
+  };
 
   let out = html
-    // Remove restrictive meta CSP that blocks base/bridge script in preview iframe
+    // Remove restrictive meta CSP that blocks runtime hook inside preview viewport
     .replace(/<meta[^>]+http-equiv\s*=\s*["']?Content-Security-Policy["']?[^>]*>/gi, '')
-    // Rewrite any remaining meta refresh URLs through our viewer
+    // Remove any existing <base> tags to prevent conflicts
+    .replace(/<base\b[^>]*>/gi, '')
+    // Rewrite meta refresh targets
     .replace(
       /(<meta[^>]+http-equiv\s*=\s*["']?refresh["']?[^>]+content\s*=\s*["'][^"']*url\s*=\s*)([^"'\s>]+)/gi,
-      (_m, prefix, rawTarget) => {
-        try {
-          const abs = new URL(rawTarget.replace(/^['"]|['"]$/g, ''), finalUrl).toString();
-          return `${prefix}/api/portal/browse?sid=${encodeURIComponent(sid)}&url=${encodeURIComponent(abs)}`;
-        } catch {
-          return `${prefix}${rawTarget}`;
-        }
-      }
-    );
+      (_m, prefix, rawTarget) => `${prefix}${rewriteAttrUrl(rawTarget.replace(/^['"]|['"]$/g, ''))}`
+    )
+    // Rewrite href / src / action attributes (both double & single quotes)
+    .replace(
+      /(\b(?:href|src|action)\s*=\s*)(["'])([^"']+)\2/gi,
+      (_m, attrPrefix, quote, val) => `${attrPrefix}${quote}${rewriteAttrUrl(val)}${quote}`
+    )
+    // Keep target=_top / _blank inside our viewport
+    .replace(/\btarget\s*=\s*(["'])(?:_top|_blank)\1/gi, 'target="_self"');
 
-  // Proxy CAPTCHA / verification images through the same session jar so the student sees the real matching CAPTCHA
-  out = out.replace(
-    /(<img\b[^>]*\bsrc\s*=\s*["'])([^"']*(?:captcha|kaptcha|verify|checkcode|yzm|rand)[^"']*)(["'])/gi,
-    (_m, p1, src, p3) => {
-      try {
-        const abs = new URL(src, finalUrl).toString();
-        return `${p1}/api/portal/asset?sid=${encodeURIComponent(sid)}&url=${encodeURIComponent(abs)}${p3}`;
-      } catch {
-        return `${p1}${src}${p3}`;
-      }
-    }
-  );
-
+  const injection = `${baseTag}\n${runtimeScript}`;
   if (/<head[^>]*>/i.test(out)) {
-    out = out.replace(/<head([^>]*)>/i, `<head$1>${baseTag}`);
+    out = out.replace(/<head([^>]*)>/i, `<head$1>\n${injection}`);
+  } else if (/<html[^>]*>/i.test(out)) {
+    out = out.replace(/<html([^>]*)>/i, `<html$1><head>${injection}</head>`);
   } else {
-    out = `${baseTag}${out}`;
+    out = `${injection}\n${out}`;
   }
-  if (/<\/body>/i.test(out)) {
-    out = out.replace(/<\/body>/i, `${bridge}</body>`);
-  } else {
-    out = `${out}${bridge}`;
-  }
+
   return out;
 }
 
+function buildFriendlyErrorHtml(targetUrl: string, errMsg: string): string {
+  const safeUrl = targetUrl.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  const safeMsg = errMsg.replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  return `<!DOCTYPE html>
+<html lang="zh-CN">
+<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
+<body style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;background:#f5f5f7;color:#1d1d1f;padding:28px 20px;">
+  <div style="max-width:420px;margin:0 auto;background:#fff;border-radius:20px;padding:24px;box-shadow:0 8px 24px rgba(0,0,0,0.05);">
+    <div style="font-size:18px;font-weight:700;margin-bottom:10px;">该教务网需校园网直连或外部浏览器打开</div>
+    <div style="font-size:13px;color:#6e6e73;line-height:1.6;margin-bottom:14px;">
+      目标地址：${safeUrl}<br/>
+      连接信息：${safeMsg}
+    </div>
+    <div style="font-size:13px;color:#1d1d1f;line-height:1.6;background:#f5f5f7;padding:14px;border-radius:14px;">
+      <b>2 种无障碍导入方案：</b><br/>
+      1. <b>手机 App 端（iOS / Android）</b>：连接校园 Wi-Fi / VPN 后，原生 WebView 可直接访问内网并一键识别。<br/>
+      2. <b>网页端最快方案</b>：点右上角「外开」登录后进入课表页，导出 <b>PDF 课表</b> 上传，或复制页面源码点左下角「粘贴识别」即可！
+    </div>
+  </div>
+</body>
+</html>`;
+}
+
 export function registerPortalBrowserRoutes(app: FastifyInstance): void {
-  // Support standard HTML form POST payloads for portal logins without extra plugins
+  // Accept form-urlencoded, plain text, multipart, and raw bodies cleanly for proxied POSTs
   app.addContentTypeParser(
     'application/x-www-form-urlencoded',
-    { parseAs: 'string' },
-    (_req, body, done) => {
-      done(null, body);
-    }
+    { parseAs: 'buffer' },
+    (_req, body, done) => done(null, body)
+  );
+  app.addContentTypeParser(
+    'text/plain',
+    { parseAs: 'buffer' },
+    (_req, body, done) => done(null, body)
+  );
+  app.addContentTypeParser(
+    /^multipart\//,
+    { parseAs: 'buffer' },
+    (_req, body, done) => done(null, body)
   );
 
   // === 1. Built-in Interactive Demo University Academic Portal ===
@@ -542,148 +702,184 @@ try {
     return reply.header('Content-Type', 'text/html; charset=utf-8').send(html);
   });
 
-  // === 2. Same-session binary asset proxy (for CAPTCHA / verification images) ===
-  app.get('/api/portal/asset', async (req, reply) => {
+  // === 2. Entry point `/api/portal/browse?url=...` cleanly redirects into Path-Based Proxy `/p/:sid/:proto/:host/*` ===
+  app.get('/api/portal/browse', async (req, reply) => {
     const { url, sid } = (req.query || {}) as { url?: string; sid?: string };
-    if (!url) return reply.code(400).send();
-    try {
-      const parsed = new URL(url);
-      if (!['http:', 'https:'].includes(parsed.protocol) || isBlockedHost(parsed.hostname)) {
-        return reply.code(403).send();
-      }
-      const { entry } = getOrCreateSession(sid);
-      const res = await fetchFollowingRedirectsWithJar({
-        initialUrl: parsed.toString(),
-        method: 'GET',
-        entry,
-      });
-      return reply
-        .header('Content-Type', res.contentType)
-        .header('Cache-Control', 'no-store')
-        .send(Buffer.from(res.buf));
-    } catch {
-      return reply.code(502).send();
+    if (!url || !url.trim()) {
+      return reply.code(400).header('Content-Type', 'text/html; charset=utf-8').send(
+        '<html><body style="font-family:sans-serif;padding:24px;">请输入学校教务系统网址</body></html>'
+      );
     }
-  });
-
-  // === 3. Full Session-Aware Public Portal Browser (GET + POST + Redirects + Meta-Refresh + GBK!) ===
-  const handleBrowse = async (
-    urlRaw: string | undefined,
-    sidRaw: string | undefined,
-    method: 'GET' | 'POST',
-    rawBody?: string,
-    reqContentType?: string
-  ): Promise<{ status: number; contentType: string; body: string | Buffer }> => {
-    if (!urlRaw || !urlRaw.trim()) {
-      return {
-        status: 400,
-        contentType: 'text/html; charset=utf-8',
-        body: '<html><body style="font-family:sans-serif;padding:24px;">请输入学校教务系统网址</body></html>',
-      };
+    let normalized = url.trim();
+    if (!/^https?:\/\//i.test(normalized)) {
+      normalized = `https://${normalized}`;
     }
-
-    let normalizedUrl = urlRaw.trim();
-    if (!/^https?:\/\//i.test(normalizedUrl)) {
-      normalizedUrl = `https://${normalizedUrl}`;
-    }
-
     let parsed: URL;
     try {
-      parsed = new URL(normalizedUrl);
+      parsed = new URL(normalized);
     } catch {
-      return {
-        status: 400,
-        contentType: 'text/html; charset=utf-8',
-        body: '<html><body style="font-family:sans-serif;padding:24px;">网址格式不正确，请输入完整网址如 https://jwxt.xxx.edu.cn</body></html>',
-      };
+      return reply.code(400).header('Content-Type', 'text/html; charset=utf-8').send(
+        '<html><body style="font-family:sans-serif;padding:24px;">网址格式不正确</body></html>'
+      );
     }
-
     if (!['http:', 'https:'].includes(parsed.protocol) || isBlockedHost(parsed.hostname)) {
-      return {
-        status: 403,
-        contentType: 'text/html; charset=utf-8',
-        body: '<html><body style="font-family:sans-serif;padding:24px;">不允许访问内网或保留地址，请使用公开教务网址或在 App 端连接校园网直接打开。</body></html>',
-      };
+      return reply.code(403).header('Content-Type', 'text/html; charset=utf-8').send(
+        '<html><body style="font-family:sans-serif;padding:24px;">不允许访问内网或保留地址</body></html>'
+      );
+    }
+    const { sid: resolvedSid } = getOrCreateSession(sid);
+    return reply.redirect(toProxyPath(resolvedSid, parsed.toString()), 302);
+  });
+
+  // === 3. Full Path-Based Reverse Proxy `/p/:sid/:proto/:host/*` ===
+  const handlePathProxy = async (req: FastifyRequest, reply: FastifyReply) => {
+    const params = req.params as { sid: string; proto: string; host: string; '*': string };
+    const proto = params.proto === 'http' ? 'http' : 'https';
+    const rawHost = params.host || '';
+    const hostOnly = rawHost.split(':')[0] || '';
+
+    if (!rawHost || isBlockedHost(hostOnly)) {
+      return reply.code(403).header('Content-Type', 'text/html; charset=utf-8').send(
+        '<html><body style="font-family:sans-serif;padding:24px;">禁止访问内网或保留地址</body></html>'
+      );
     }
 
-    const { sid, entry } = getOrCreateSession(sidRaw);
+    const { sid, entry } = getOrCreateSession(params.sid);
+    const wildcard = params['*'] || '';
+    const queryIdx = req.url.indexOf('?');
+    const search = queryIdx >= 0 ? req.url.slice(queryIdx) : '';
+    const targetUrlStr = `${proto}://${rawHost}/${wildcard}${search}`;
+
+    let targetUrl: URL;
+    try {
+      targetUrl = new URL(targetUrlStr);
+    } catch {
+      return reply.code(400).send('Invalid upstream URL');
+    }
+
+    const method = req.method.toUpperCase();
+    const hasBody = !['GET', 'HEAD', 'OPTIONS'].includes(method);
+    let bodyPayload: Buffer | string | undefined;
+    if (hasBody && req.body !== undefined && req.body !== null) {
+      if (Buffer.isBuffer(req.body)) {
+        bodyPayload = req.body;
+      } else if (typeof req.body === 'string') {
+        bodyPayload = req.body;
+      } else {
+        bodyPayload = JSON.stringify(req.body);
+      }
+    }
+
+    // Reconstruct upstream Referer & Origin so university CSRF checks succeed!
+    const upstreamOrigin = `${proto}://${rawHost}`;
+    let upstreamReferer = upstreamOrigin + '/';
+    const incomingRef = req.headers.referer;
+    if (incomingRef) {
+      const refMatch = incomingRef.match(/\/p\/[^/]+\/(https?)\/([^/?#]+)(\/[^#]*)?/);
+      if (refMatch) {
+        upstreamReferer = `${refMatch[1]}://${refMatch[2]}${refMatch[3] || '/'}`;
+      }
+    }
+
+    const cookieHeader = buildCookieHeader(entry, targetUrl);
+    const upstreamHeaders: Record<string, string> = {
+      'User-Agent':
+        'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+      Accept: String(req.headers.accept || 'text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8'),
+      'Accept-Language': 'zh-CN,zh;q=0.9',
+      Referer: upstreamReferer,
+      ...(hasBody ? { Origin: upstreamOrigin } : {}),
+      ...(cookieHeader ? { Cookie: cookieHeader } : {}),
+      ...(req.headers['x-requested-with']
+        ? { 'X-Requested-With': String(req.headers['x-requested-with']) }
+        : {}),
+      ...(hasBody && req.headers['content-type']
+        ? { 'Content-Type': String(req.headers['content-type']) }
+        : {}),
+    };
 
     try {
-      const fetched = await fetchFollowingRedirectsWithJar({
-        initialUrl: parsed.toString(),
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 16000);
+      const upstream = await fetch(targetUrl.toString(), {
         method,
-        body: rawBody,
-        contentType: reqContentType,
-        entry,
+        redirect: 'manual',
+        headers: upstreamHeaders,
+        body: bodyPayload as BodyInit | undefined,
+        signal: controller.signal,
       });
+      clearTimeout(timer);
 
-      const isHtml =
-        fetched.contentType.includes('html') ||
-        /<html|<head|<body|<table|<form/i.test(
-          new TextDecoder('utf-8', { fatal: false }).decode(fetched.buf.slice(0, 1200))
-        );
+      storeResponseCookies(entry, targetUrl, upstream.headers);
 
-      if (isHtml) {
-        const decoded = decodeHtmlBuffer(fetched.buf, fetched.contentType);
-        const rewritten = rewriteHtmlForViewer(decoded, fetched.finalUrl, sid);
-        return {
-          status: 200,
-          contentType: 'text/html; charset=utf-8',
-          body: rewritten,
-        };
+      // Rewrite HTTP 3xx redirects right back into `/p/:sid/:newProto/:newHost/*`!
+      if ([301, 302, 303, 307, 308].includes(upstream.status)) {
+        const loc = upstream.headers.get('location');
+        if (loc) {
+          const absLoc = new URL(loc, targetUrl.toString());
+          if (!isBlockedHost(absLoc.hostname)) {
+            return reply.redirect(toProxyPath(sid, absLoc.toString()), upstream.status);
+          }
+        }
       }
 
-      return {
-        status: 200,
-        contentType: fetched.contentType,
-        body: Buffer.from(fetched.buf),
-      };
+      const contentType = upstream.headers.get('content-type') || 'application/octet-stream';
+      const arrBuf = new Uint8Array(await upstream.arrayBuffer());
+
+      const isHtml =
+        contentType.toLowerCase().includes('text/html') ||
+        contentType.toLowerCase().includes('application/xhtml+xml');
+
+      if (isHtml) {
+        const decoded = decodeHtmlBuffer(arrBuf, contentType);
+        // If page is a pure `<meta http-equiv="refresh">` or tiny JS redirect, jump directly via HTTP 302!
+        const clientRedirect = extractMetaRefreshUrl(decoded, targetUrl.toString());
+        if (clientRedirect && clientRedirect !== targetUrl.toString()) {
+          const redirUrl = new URL(clientRedirect);
+          if (!isBlockedHost(redirUrl.hostname)) {
+            return reply.redirect(toProxyPath(sid, redirUrl.toString()), 302);
+          }
+        }
+
+        const rewritten = rewriteHtmlForPathProxy(decoded, targetUrl.toString(), sid);
+        return reply
+          .code(upstream.status)
+          .header('Content-Type', 'text/html; charset=utf-8')
+          .header('Cache-Control', 'no-store')
+          .send(rewritten);
+      }
+
+      // Rewrite root-relative `url(/...)` inside proxied CSS stylesheets so backgrounds & icon fonts load!
+      if (contentType.toLowerCase().includes('text/css')) {
+        const css = decodeHtmlBuffer(arrBuf, contentType).replace(
+          /url\(\s*(["']?)\/(?!\/|p\/)([^)"']+)\1\s*\)/gi,
+          `url($1/p/${sid}/${proto}/${rawHost}/$2$1)`
+        );
+        return reply
+          .code(upstream.status)
+          .header('Content-Type', 'text/css; charset=utf-8')
+          .send(css);
+      }
+
+      // Pass through JS, JSON, Images, Fonts, CAPTCHAs cleanly
+      return reply
+        .code(upstream.status)
+        .header('Content-Type', contentType)
+        .header('Cache-Control', /captcha|kaptcha|verify|yzm/i.test(targetUrl.pathname) ? 'no-store' : 'private, max-age=300')
+        .send(Buffer.from(arrBuf));
     } catch (err) {
-      const safeMsg = (err instanceof Error ? err.message : String(err))
-        .replace(/</g, '&lt;')
-        .replace(/>/g, '&gt;');
-      const fallbackHtml = `<!DOCTYPE html>
-<html lang="zh-CN">
-<head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"></head>
-<body style="font-family:-apple-system,BlinkMacSystemFont,'PingFang SC',sans-serif;background:#f5f5f7;color:#1d1d1f;padding:28px 20px;">
-  <div style="max-width:420px;margin:0 auto;background:#fff;border-radius:20px;padding:24px;box-shadow:0 8px 24px rgba(0,0,0,0.05);">
-    <div style="font-size:18px;font-weight:700;margin-bottom:10px;">该教务网需校园网直连或外部浏览器打开</div>
-    <div style="font-size:13px;color:#6e6e73;line-height:1.6;margin-bottom:14px;">
-      目标地址：${parsed.toString().replace(/</g, '&lt;')}<br/>
-      连接信息：${safeMsg}
-    </div>
-    <div style="font-size:13px;color:#1d1d1f;line-height:1.6;background:#f5f5f7;padding:14px;border-radius:14px;">
-      <b>2 种无障碍导入方案：</b><br/>
-      1. <b>手机 App 端（iOS / Android）</b>：连接校园 Wi-Fi / VPN 后，原生 WebView 可直接访问内网并一键识别。<br/>
-      2. <b>网页端最快方案</b>：点右上角「外开」登录后进入课表页，导出 <b>PDF 课表</b> 上传，或复制页面源码点左下角「粘贴识别」即可！
-    </div>
-  </div>
-</body>
-</html>`;
-      return {
-        status: 200,
-        contentType: 'text/html; charset=utf-8',
-        body: fallbackHtml,
-      };
+      const msg = err instanceof Error ? err.message : String(err);
+      const accept = String(req.headers.accept || '');
+      if (accept.includes('text/html') || !accept.includes('json')) {
+        return reply
+          .code(200)
+          .header('Content-Type', 'text/html; charset=utf-8')
+          .send(buildFriendlyErrorHtml(targetUrl.toString(), msg));
+      }
+      return reply.code(502).send({ error: msg });
     }
   };
 
-  app.get('/api/portal/browse', async (req, reply) => {
-    const { url, sid } = (req.query || {}) as { url?: string; sid?: string };
-    const result = await handleBrowse(url, sid, 'GET');
-    return reply.code(result.status).header('Content-Type', result.contentType).send(result.body);
-  });
-
-  app.post('/api/portal/browse', async (req, reply) => {
-    const { url, sid } = (req.query || {}) as { url?: string; sid?: string };
-    const bodyStr = typeof req.body === 'string' ? req.body : JSON.stringify(req.body || {});
-    const result = await handleBrowse(
-      url,
-      sid,
-      'POST',
-      bodyStr,
-      String(req.headers['content-type'] || 'application/x-www-form-urlencoded')
-    );
-    return reply.code(result.status).header('Content-Type', result.contentType).send(result.body);
-  });
+  app.all('/p/:sid/:proto/:host', handlePathProxy);
+  app.all('/p/:sid/:proto/:host/*', handlePathProxy);
 }

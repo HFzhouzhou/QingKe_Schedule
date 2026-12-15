@@ -40,7 +40,7 @@ import {
   buildSimulatedAcademicUpdatePayload,
   fetchScheduleWithAuthorizedCookie,
 } from './academic-sync.js';
-import { registerPortalBrowserRoutes } from './portal-browser.js';
+import { parseProxyReferer, registerPortalBrowserRoutes } from './portal-browser.js';
 import { buildSampleSchedulePdfBuffer, parsePdfBuffer } from './pdf-parser.js';
 
 declare module 'fastify' {
@@ -909,31 +909,47 @@ export function buildServer(
     return { schedule: cloned, message: `已成功克隆 ${cloned.courses.length} 门课程` };
   });
 
-  // === Serve built H5 web client on same origin when staticDir exists ===
-  if (staticDir && fs.existsSync(staticDir)) {
-    const resolvedStatic = path.resolve(staticDir);
-    const MIME_TYPES: Record<string, string> = {
-      '.html': 'text/html; charset=utf-8',
-      '.js': 'application/javascript; charset=utf-8',
-      '.mjs': 'application/javascript; charset=utf-8',
-      '.css': 'text/css; charset=utf-8',
-      '.json': 'application/json; charset=utf-8',
-      '.png': 'image/png',
-      '.jpg': 'image/jpeg',
-      '.jpeg': 'image/jpeg',
-      '.gif': 'image/gif',
-      '.svg': 'image/svg+xml',
-      '.ico': 'image/x-icon',
-      '.webp': 'image/webp',
-      '.woff': 'font/woff',
-      '.woff2': 'font/woff2',
-      '.ttf': 'font/ttf',
-    };
+  // === Unified NotFound Handler: Referer Proxy Fallback + Same-Origin H5 Static Hosting ===
+  const resolvedStatic = staticDir && fs.existsSync(staticDir) ? path.resolve(staticDir) : null;
+  const MIME_TYPES: Record<string, string> = {
+    '.html': 'text/html; charset=utf-8',
+    '.js': 'application/javascript; charset=utf-8',
+    '.mjs': 'application/javascript; charset=utf-8',
+    '.css': 'text/css; charset=utf-8',
+    '.json': 'application/json; charset=utf-8',
+    '.png': 'image/png',
+    '.jpg': 'image/jpeg',
+    '.jpeg': 'image/jpeg',
+    '.gif': 'image/gif',
+    '.svg': 'image/svg+xml',
+    '.ico': 'image/x-icon',
+    '.webp': 'image/webp',
+    '.woff': 'font/woff',
+    '.woff2': 'font/woff2',
+    '.ttf': 'font/ttf',
+  };
 
-    app.setNotFoundHandler(async (req, reply) => {
-      if (req.url.startsWith('/api/')) {
-        return reply.code(404).send({ error: 'API 接口不存在' });
-      }
+  app.setNotFoundHandler(async (req, reply) => {
+    // Referer Fallback: If minified university JS inside `/p/:sid/...` triggers a hardcoded
+    // root-relative navigation or AJAX request (e.g. `/jwglxt/...` or `/cas/login`),
+    // seamlessly pull it right back into the active path proxy session (HTTP 307 preserves POST)!
+    const proxyRef = parseProxyReferer(req.headers.referer);
+    if (
+      proxyRef &&
+      !req.url.startsWith('/api/') &&
+      !req.url.startsWith('/p/') &&
+      !req.url.startsWith('/assets/') &&
+      !req.url.startsWith('/static/')
+    ) {
+      const target = `/p/${proxyRef.sid}/${proxyRef.proto}/${proxyRef.host}${req.url.startsWith('/') ? req.url : `/${req.url}`}`;
+      return reply.redirect(target, 307);
+    }
+
+    if (req.url.startsWith('/api/')) {
+      return reply.code(404).send({ error: 'API 接口不存在' });
+    }
+
+    if (resolvedStatic) {
       const cleanPath = decodeURIComponent(req.url.split('?')[0] || '/').replace(/^\/+/, '');
       const candidate = path.resolve(resolvedStatic, cleanPath || 'index.html');
       const isSafe = candidate.startsWith(resolvedStatic);
@@ -953,9 +969,10 @@ export function buildServer(
           .header('Cache-Control', 'no-cache')
           .send(fs.readFileSync(indexFile));
       }
-      return reply.code(404).send({ error: 'Not Found' });
-    });
-  }
+    }
+
+    return reply.code(404).send({ error: 'Not Found' });
+  });
 
   return { app, db };
 }

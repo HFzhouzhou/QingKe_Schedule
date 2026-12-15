@@ -49,8 +49,21 @@ export function buildWebViewExtractorScript(systemType?: AcademicSystemType): st
     var bestScore = scoreHtml(bestHtml);
     var bestUrl = href;
 
+    // 0. Check if our portal proxy runtime already captured an exact schedule/exam XHR JSON payload!
+    var capturedJson = '';
+    try {
+      if (window.__QINGKE_CAPTURED_JSON__ && window.__QINGKE_CAPTURED_JSON__.content) {
+        capturedJson = String(window.__QINGKE_CAPTURED_JSON__.content);
+      }
+    } catch (e) {}
+
     function scanFrames(win, depth) {
       if (depth > 3) return;
+      try {
+        if (!capturedJson && win.__QINGKE_CAPTURED_JSON__ && win.__QINGKE_CAPTURED_JSON__.content) {
+          capturedJson = String(win.__QINGKE_CAPTURED_JSON__.content);
+        }
+      } catch (e) {}
       var list = [];
       try { list = win.document.querySelectorAll('iframe, frame'); } catch (e) { return; }
       for (var i = 0; i < list.length; i++) {
@@ -72,6 +85,20 @@ export function buildWebViewExtractorScript(systemType?: AcademicSystemType): st
     }
 
     scanFrames(window, 0);
+
+    if (capturedJson) {
+      emit({
+        type: 'SCHEDULE_EXTRACTED',
+        systemType: ${JSON.stringify(systemType || 'generic-table')},
+        url: bestUrl,
+        portalUrl: href,
+        title: pageTitle,
+        score: 120,
+        content: capturedJson,
+        message: '已直接捕获教务系统标准课表/考试接口数据，正在智能解析...'
+      });
+      return;
+    }
 
     var hasPasswordInput = !!document.querySelector('input[type="password"]');
     var hasCaptcha = !!document.querySelector('img[src*="captcha" i], img[src*="verify" i], input[name*="captcha" i], .geetest_holder');

@@ -39,6 +39,7 @@
         id="qingke-portal-frame"
         class="h5-iframe"
         :src="activeIframeSrc"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
         frameborder="0"
         @load="onIframeLoad"
       />
@@ -220,11 +221,16 @@ function handleWindowMessage(ev: MessageEvent) {
   const data = ev?.data;
   if (!data || typeof data !== 'object') return;
 
+  if (data.type === 'QINGKE_JSON_CAPTURED') {
+    statusHint.value = '✅ 已捕获教务课表/考试接口数据！点击下方蓝色按钮立即识别应用';
+    return;
+  }
+
   if (data.type === 'QINGKE_PAGE_LOADED') {
     iframeLoading.value = false;
     if (data.url) {
       lastLoadedUrl.value = String(data.url);
-      if (!String(data.url).includes('/api/portal/browse')) {
+      if (!String(data.url).includes('/api/portal/browse') && !String(data.url).includes('/p/')) {
         addressBarUrl.value = String(data.url);
       }
     }
@@ -326,15 +332,67 @@ function triggerAdaptiveExtract() {
   try {
     const frame = document.getElementById('qingke-portal-frame') as HTMLIFrameElement | null;
     if (frame && frame.contentWindow) {
-      // First try direct same-origin DOM extraction for instant zero-latency reliability
+      // First try direct same-origin extraction (checking captured XHR JSON + nested iframes + DOM HTML!)
       try {
-        const doc = frame.contentDocument || frame.contentWindow.document;
-        if (doc && doc.documentElement) {
-          const html = doc.documentElement.outerHTML;
-          const title = doc.title || lastLoadedTitle.value;
-          const curUrl = lastLoadedUrl.value || activeNativeUrl.value;
+        const win = frame.contentWindow as unknown as {
+          __QINGKE_CAPTURED_JSON__?: { content?: string; url?: string };
+          document?: Document;
+        };
+        const doc = frame.contentDocument || win.document;
+        const title = doc?.title || lastLoadedTitle.value;
+        const curUrl = lastLoadedUrl.value || activeNativeUrl.value;
+
+        // 1. Check captured XHR/fetch schedule/exam JSON (main window or nested iframes!)
+        let jsonPayload = win.__QINGKE_CAPTURED_JSON__?.content || '';
+        if (!jsonPayload && doc) {
+          const childFrames = doc.querySelectorAll('iframe, frame');
+          for (let i = 0; i < childFrames.length; i++) {
+            try {
+              const cw = (childFrames[i] as HTMLIFrameElement).contentWindow as unknown as {
+                __QINGKE_CAPTURED_JSON__?: { content?: string };
+              };
+              if (cw?.__QINGKE_CAPTURED_JSON__?.content) {
+                jsonPayload = cw.__QINGKE_CAPTURED_JSON__.content;
+                break;
+              }
+            } catch {
+              // ignore cross-origin child frame
+            }
+          }
+        }
+        if (jsonPayload) {
           extracting.value = false;
-          handleExtractedHtml(html, curUrl, title);
+          handleExtractedHtml(jsonPayload, curUrl, title);
+          return;
+        }
+
+        // 2. Scan nested same-origin iframes (for classic 正方/强智/青果 portals that render timetable in an iframe)
+        let bestHtml = doc?.documentElement?.outerHTML || '';
+        if (doc) {
+          const childFrames = doc.querySelectorAll('iframe, frame');
+          for (let i = 0; i < childFrames.length; i++) {
+            try {
+              const cd =
+                (childFrames[i] as HTMLIFrameElement).contentDocument ||
+                (childFrames[i] as HTMLIFrameElement).contentWindow?.document;
+              const ch = cd?.documentElement?.outerHTML || '';
+              if (
+                /kbgrid_table_0|timetable_con|Table1|kbtable|kbcontent|TaskActivity|考试时间|考场教室|星期一|周一/i.test(
+                  ch
+                )
+              ) {
+                bestHtml = ch;
+                break;
+              }
+            } catch {
+              // ignore
+            }
+          }
+        }
+
+        if (bestHtml) {
+          extracting.value = false;
+          handleExtractedHtml(bestHtml, curUrl, title);
           return;
         }
       } catch {
