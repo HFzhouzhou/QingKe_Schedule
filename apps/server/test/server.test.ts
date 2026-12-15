@@ -241,4 +241,65 @@ describe('@qingke/server - Multi-Platform Cloud Sync API', () => {
     assert.equal(icsRes.statusCode, 200);
     assert.ok(icsRes.body.includes('期末考试'));
   });
+
+  it('never hijacks root SPA route on proxy Referer while still proxying university relative assets & handoff candidates', async () => {
+    const proxyReferer =
+      'http://193.112.193.58/p/s_test1234/https/jwxt.gxufl.com/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151';
+
+    // 1. Returning to SPA root `/` or `/index.html` from a standalone portal page MUST NEVER 307 back to university homepage!
+    const rootRes = await app.inject({
+      method: 'GET',
+      url: '/',
+      headers: { referer: proxyReferer },
+    });
+    assert.notEqual(rootRes.statusCode, 307);
+
+    const indexRes = await app.inject({
+      method: 'GET',
+      url: '/index.html',
+      headers: { referer: proxyReferer },
+    });
+    assert.notEqual(indexRes.statusCode, 307);
+
+    // 2. University root-relative static/AJAX paths SHOULD still 307 into the active proxy session!
+    const uniAssetRes = await app.inject({
+      method: 'GET',
+      url: '/zftal-ui-v5-1.0.2/assets/logo.png',
+      headers: { referer: proxyReferer },
+    });
+    assert.equal(uniAssetRes.statusCode, 307);
+    assert.equal(
+      uniAssetRes.headers.location,
+      '/p/s_test1234/https/jwxt.gxufl.com/zftal-ui-v5-1.0.2/assets/logo.png'
+    );
+
+    // 3. Handoff API preserves multi-candidate captured JSONs + HTML fallback + sid
+    const realKbJson = JSON.stringify({
+      kbList: [{ kcmc: '大学英语(二)', xqj: '1', jcs: '1-2', zcd: '1-16周', cdmc: '明德楼305', xm: '王老师' }],
+    });
+    const postHandoff = await app.inject({
+      method: 'POST',
+      url: '/api/portal/handoff',
+      payload: {
+        content: '<html><body><table id="kbgrid_table_0"></table></body></html>',
+        jsonCandidates: [realKbJson],
+        url: 'https://jwxt.gxufl.com/kbcx/xskbcx_cxXskbcxIndex.html',
+        title: '学生课表查询',
+        sid: 's_test1234',
+      },
+    });
+    assert.equal(postHandoff.statusCode, 200);
+    const { id } = postHandoff.json();
+    assert.ok(id);
+
+    const getHandoff = await app.inject({
+      method: 'GET',
+      url: `/api/portal/handoff/${id}`,
+    });
+    assert.equal(getHandoff.statusCode, 200);
+    const handoffData = getHandoff.json();
+    assert.equal(handoffData.sid, 's_test1234');
+    assert.equal(handoffData.jsonCandidates.length, 1);
+    assert.ok(handoffData.jsonCandidates[0].includes('大学英语(二)'));
+  });
 });

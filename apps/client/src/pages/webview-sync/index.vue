@@ -191,27 +191,43 @@ function safeDecode(val: unknown): string {
 
 onLoad((query) => {
   const rawUrl = safeDecode(query?.url);
+  const incomingSid = safeDecode(query?.sid);
+  const handoffId = safeDecode(query?.handoff);
   schoolName.value = safeDecode(query?.school);
   systemType.value = (query?.system as AcademicSystemType) || 'generic-table';
+
+  if (incomingSid) {
+    portalSid.value = incomingSid;
+  }
   if (rawUrl) {
     addressBarUrl.value = rawUrl;
-    activeNativeUrl.value = rawUrl;
     lastLoadedUrl.value = rawUrl;
-    iframeLoading.value = true;
+    // Keep same logged-in sid when loading iframe!
+    activeNativeUrl.value = rawUrl;
+    iframeLoading.value = !handoffId;
   }
   if (query?.fast === '1') {
     statusHint.value = '已直达上次记住的学校教务入口，核对页面显示课表后点击下方按钮即可快速更新';
   }
-  // Handle standalone-tab handoff payload seamlessly
-  const handoffId = safeDecode(query?.handoff);
+  // Handle standalone-tab handoff payload seamlessly (try all captured JSONs + HTML fallback!)
   if (handoffId) {
-    apiRequest<{ content: string; url: string; title: string }>(`/api/portal/handoff/${handoffId}`)
+    statusHint.value = '正在解析已捕获的课表数据...';
+    apiRequest<{ content: string; jsonCandidates?: string[]; url: string; title: string }>(
+      `/api/portal/handoff/${handoffId}`
+    )
       .then((res) => {
-        if (res?.content) {
-          handleExtractedHtml(res.content, res.url || rawUrl, res.title || '');
+        if (res) {
+          handleMultiCandidateExtraction(
+            res.jsonCandidates || [],
+            res.content || '',
+            res.url || rawUrl,
+            res.title || ''
+          );
         }
       })
-      .catch(() => {});
+      .catch(() => {
+        uni.showToast({ title: '提取数据已过期，请点下方按钮重新识别', icon: 'none' });
+      });
   }
 });
 
@@ -353,8 +369,8 @@ function triggerAdaptiveExtract() {
         const title = doc?.title || lastLoadedTitle.value;
         const curUrl = lastLoadedUrl.value || activeNativeUrl.value;
 
-        // 1. Recursively scan main window + nested iframes (up to depth 4) for captured JSON or best schedule HTML
-        let jsonPayload = '';
+        // 1. Recursively scan main window + nested iframes (up to depth 4) for ALL captured JSONs + best schedule HTML
+        const jsonEntries: Array<{ content: string; itemCount: number }> = [];
         let bestHtml = '';
         let bestScore = -1;
 
@@ -373,10 +389,23 @@ function triggerAdaptiveExtract() {
         const scanWin = (w: Window, depth: number) => {
           if (depth > 4) return;
           try {
-            const qkWin = w as unknown as { __QINGKE_CAPTURED_JSON__?: { content?: string } };
-            if (!jsonPayload && qkWin.__QINGKE_CAPTURED_JSON__?.content) {
-              jsonPayload = qkWin.__QINGKE_CAPTURED_JSON__.content;
+            const qkWin = w as unknown as {
+              __QINGKE_CAPTURED_JSONS__?: Array<{ content?: string; itemCount?: number }>;
+              __QINGKE_CAPTURED_JSON__?: { content?: string; itemCount?: number };
+            };
+            if (Array.isArray(qkWin.__QINGKE_CAPTURED_JSONS__)) {
+              for (const item of qkWin.__QINGKE_CAPTURED_JSONS__) {
+                if (item?.content) {
+                  jsonEntries.push({ content: item.content, itemCount: item.itemCount || 1 });
+                }
+              }
+            } else if (qkWin.__QINGKE_CAPTURED_JSON__?.content) {
+              jsonEntries.push({
+                content: qkWin.__QINGKE_CAPTURED_JSON__.content,
+                itemCount: qkWin.__QINGKE_CAPTURED_JSON__.itemCount || 1,
+              });
             }
+
             const d = w.document;
             if (d?.documentElement) {
               const h = d.documentElement.outerHTML;
@@ -401,15 +430,12 @@ function triggerAdaptiveExtract() {
         };
 
         scanWin(frame.contentWindow, 0);
+        jsonEntries.sort((a, b) => b.itemCount - a.itemCount);
+        const jsonCandidates = jsonEntries.map((x) => x.content);
 
-        if (jsonPayload) {
+        if (jsonCandidates.length > 0 || bestHtml) {
           extracting.value = false;
-          handleExtractedHtml(jsonPayload, curUrl, title);
-          return;
-        }
-        if (bestHtml) {
-          extracting.value = false;
-          handleExtractedHtml(bestHtml, curUrl, title);
+          handleMultiCandidateExtraction(jsonCandidates, bestHtml, curUrl, title);
           return;
         }
       } catch {
@@ -450,6 +476,61 @@ function onAppWebViewMessage(e: { detail?: { data?: Array<Record<string, unknown
       String(payload.url || activeNativeUrl.value),
       String(payload.title || '')
     );
+  }
+}
+
+/**
+ * Tries every captured XHR JSON candidate first (sorted richest-first!),
+ * and cleanly falls back to DOM HTML extraction if none of the JSONs match.
+ * Prevents empty auxiliary XHRs (e.g. empty lab schedule) from ever blocking the real timetable!
+ */
+async function handleMultiCandidateExtraction(
+  jsonCandidates: string[],
+  domHtml: string,
+  pageUrl: string,
+  pageTitle: string
+) {
+  const guessedName =
+    schoolName.value.trim() ||
+    pageTitle.replace(/教务管理系统|教务系统|个人课表|学期课表|[-_—|].*$/g, '').trim() ||
+    '自定义学校教务';
+
+  // 1. Try each captured JSON candidate (courses or exams)
+  for (const jsonStr of jsonCandidates) {
+    if (!jsonStr || !jsonStr.trim()) continue;
+    try {
+      await store.previewOneClickSync({
+        mode: 'payload',
+        rawContent: jsonStr,
+        portalUrl: activeNativeUrl.value || pageUrl,
+        lastScheduleUrl: pageUrl || activeNativeUrl.value,
+        schoolName: guessedName,
+      });
+      return; // Success! Diff & Confirmation sheet is now open!
+    } catch {
+      // Try exam JSON on this candidate
+      const examRes = await store.syncExamsFromAcademicHtml(jsonStr);
+      if (examRes.matched) {
+        uni.showToast({
+          title: `已同步 ${examRes.totalCount} 场期末考试到课表并开启提醒！`,
+          icon: 'success',
+          duration: 2400,
+        });
+        setTimeout(() => uni.switchTab({ url: '/pages/index/index' }), 600);
+        return;
+      }
+    }
+  }
+
+  // 2. Fall back to DOM HTML extraction
+  if (domHtml && domHtml.trim()) {
+    await handleExtractedHtml(domHtml, pageUrl, pageTitle);
+  } else {
+    uni.showToast({
+      title: '未检测到课表内容，请确认当前页已显示课表后重试',
+      icon: 'none',
+      duration: 2800,
+    });
   }
 }
 

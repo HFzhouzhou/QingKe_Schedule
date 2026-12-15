@@ -929,18 +929,39 @@ export function buildServer(
     '.ttf': 'font/ttf',
   };
 
+  // Explicitly serve H5 root `/` and `/index.html` BEFORE NotFound/Referer fallback
+  // so returning from `/p/:sid/...` standalone dock to `/#/...` is NEVER hijacked by Referer 307!
+  if (resolvedStatic) {
+    const serveIndex = async (_req: FastifyRequest, reply: FastifyReply) => {
+      const indexFile = path.join(resolvedStatic, 'index.html');
+      if (fs.existsSync(indexFile)) {
+        return reply
+          .header('Content-Type', 'text/html; charset=utf-8')
+          .header('Cache-Control', 'no-cache')
+          .send(fs.readFileSync(indexFile));
+      }
+      return reply.code(404).send({ error: 'Not Found' });
+    };
+    app.get('/', serveIndex);
+    app.get('/index.html', serveIndex);
+  }
+
   app.setNotFoundHandler(async (req, reply) => {
+    const pathname = (req.url.split('?')[0] || '/').trim();
     // Referer Fallback: If minified university JS inside `/p/:sid/...` triggers a hardcoded
-    // root-relative navigation or AJAX request (e.g. `/jwglxt/...` or `/cas/login`),
-    // seamlessly pull it right back into the active path proxy session (HTTP 307 preserves POST)!
+    // root-relative navigation or AJAX request (e.g. `/jwglxt/...` or `/zftal-ui-...`),
+    // pull it back into the active path proxy — NEVER hijack our own SPA root `/` or `/index.html`!
     const proxyRef = parseProxyReferer(req.headers.referer);
-    if (
-      proxyRef &&
-      !req.url.startsWith('/api/') &&
-      !req.url.startsWith('/p/') &&
-      !req.url.startsWith('/assets/') &&
-      !req.url.startsWith('/static/')
-    ) {
+    const isOwnAppPath =
+      pathname === '/' ||
+      pathname === '/index.html' ||
+      pathname === '/favicon.ico' ||
+      pathname.startsWith('/api/') ||
+      pathname.startsWith('/p/') ||
+      pathname.startsWith('/assets/') ||
+      pathname.startsWith('/static/');
+
+    if (proxyRef && !isOwnAppPath) {
       const target = `/p/${proxyRef.sid}/${proxyRef.proto}/${proxyRef.host}${req.url.startsWith('/') ? req.url : `/${req.url}`}`;
       return reply.redirect(target, 307);
     }

@@ -35,8 +35,10 @@ const SESSION_TTL_MS = 45 * 60 * 1000;
 
 interface HandoffPayload {
   content: string;
+  jsonCandidates?: string[];
   url: string;
   title: string;
+  sid?: string;
   createdAt: number;
 }
 const handoffStore = new Map<string, HandoffPayload>();
@@ -281,18 +283,78 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
     }
   }
 
+  function countScheduleJsonItems(obj) {
+    if (!obj || typeof obj !== 'object') return 0;
+    if (Array.isArray(obj)) {
+      var valid = 0;
+      for (var i = 0; i < obj.length; i++) {
+        var it = obj[i];
+        if (it && typeof it === 'object' && (it.kcmc || it.KCM || it.courseName || it.kssj || it.KSSJ)) valid++;
+      }
+      return valid;
+    }
+    if (Array.isArray(obj.kbList)) return obj.kbList.length;
+    if (obj.datas && obj.datas.xskcb && Array.isArray(obj.datas.xskcb.rows)) return obj.datas.xskcb.rows.length;
+    if (obj.datas && obj.datas.cxxszhxqkb && Array.isArray(obj.datas.cxxszhxqkb.rows)) return obj.datas.cxxszhxqkb.rows.length;
+    if (obj.datas && obj.datas.cxxsksap && Array.isArray(obj.datas.cxxsksap.rows)) return obj.datas.cxxsksap.rows.length;
+    if (Array.isArray(obj.dateList)) {
+      var cnt = 0;
+      for (var d = 0; d < obj.dateList.length; d++) {
+        if (obj.dateList[d] && Array.isArray(obj.dateList[d].selectCourseList)) {
+          cnt += obj.dateList[d].selectCourseList.length;
+        }
+      }
+      return cnt;
+    }
+    if (Array.isArray(obj.items)) {
+      var exCnt = 0;
+      for (var j = 0; j < obj.items.length; j++) {
+        var x = obj.items[j];
+        if (x && typeof x === 'object' && ((x.kcmc && x.kssj) || (x.kcmc && (x.xqj || x.jcs || x.zcd)))) exCnt++;
+      }
+      return exCnt;
+    }
+    return 0;
+  }
+
   function maybeCaptureScheduleJson(text, url) {
-    if (!text || typeof text !== 'string' || text.length < 30 || text.length > 2000000) return;
+    if (!text || typeof text !== 'string' || text.length < 40 || text.length > 3000000) return;
     var t = text.trim();
     if (!(t.startsWith('{') || t.startsWith('['))) return;
-    if (/"kbList"|"xskcb"|"cxxszhxqkb"|"selectCourseList"|"timeAndPlaceList"|"cxxsksap"|"kcmc"/.test(t)) {
-      window.__QINGKE_CAPTURED_JSON__ = { content: t, url: String(url || ORIGINAL_URL), capturedAt: Date.now() };
+    if (!/"kbList"|"xskcb"|"cxxszhxqkb"|"selectCourseList"|"timeAndPlaceList"|"cxxsksap"|"kssj"|"jcs"/.test(t)) return;
+    try {
+      var parsed = JSON.parse(t);
+      var itemCount = countScheduleJsonItems(parsed);
+      if (itemCount <= 0) return; // NEVER let empty lab/exam query like {"kbList":[]} overwrite real schedule!
+
+      if (!Array.isArray(window.__QINGKE_CAPTURED_JSONS__)) {
+        window.__QINGKE_CAPTURED_JSONS__ = [];
+      }
+      window.__QINGKE_CAPTURED_JSONS__.push({
+        content: t,
+        url: String(url || ORIGINAL_URL),
+        itemCount: itemCount,
+        capturedAt: Date.now()
+      });
+
+      // Keep the highest-count payload as primary __QINGKE_CAPTURED_JSON__
+      var prevCount = (window.__QINGKE_CAPTURED_JSON__ && window.__QINGKE_CAPTURED_JSON__.itemCount) || 0;
+      if (itemCount >= prevCount) {
+        window.__QINGKE_CAPTURED_JSON__ = {
+          content: t,
+          url: String(url || ORIGINAL_URL),
+          itemCount: itemCount,
+          capturedAt: Date.now()
+        };
+      }
+
       notifyOuterApp({
         type: 'QINGKE_JSON_CAPTURED',
         url: ORIGINAL_URL,
+        itemCount: itemCount,
         title: document.title || ''
       });
-    }
+    } catch (e) {}
   }
 
   // 1. Hook XMLHttpRequest.prototype.open & send (covers jQuery $.ajax / Axios / legacy university JS!)
@@ -307,6 +369,8 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
       try {
         if (!this.responseType || this.responseType === 'text') {
           maybeCaptureScheduleJson(this.responseText, this.__qkUrl);
+        } else if (this.responseType === 'json' && this.response) {
+          maybeCaptureScheduleJson(JSON.stringify(this.response), this.__qkUrl);
         }
       } catch (e) {}
     });
@@ -439,7 +503,7 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
       'border:none!important;background:#f5f5f7!important;color:#1d1d1f!important;font-size:13px!important;' +
       'font-weight:600!important;padding:11px 14px!important;border-radius:999px!important;cursor:pointer!important;flex-shrink:0!important;'
     );
-    backBtn.onclick = function() { window.location.href = '/'; };
+    backBtn.onclick = function() { window.location.href = window.location.origin + '/'; };
 
     var extractBtn = document.createElement('button');
     extractBtn.type = 'button';
@@ -452,50 +516,71 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
 
     extractBtn.onclick = function() {
       extractBtn.textContent = '正在提取并识别...';
-      var content = '';
-      try {
-        if (window.__QINGKE_CAPTURED_JSON__ && window.__QINGKE_CAPTURED_JSON__.content) {
-          content = window.__QINGKE_CAPTURED_JSON__.content;
-        }
-      } catch (e) {}
-      if (!content) {
-        var bestHtml = document.documentElement ? document.documentElement.outerHTML : '';
-        function scan(w, d) {
-          if (d > 4) return;
-          try {
-            if (!content && w.__QINGKE_CAPTURED_JSON__ && w.__QINGKE_CAPTURED_JSON__.content) {
-              content = w.__QINGKE_CAPTURED_JSON__.content;
-              return;
+      var jsonList = [];
+      var bestHtml = document.documentElement ? document.documentElement.outerHTML : '';
+      var bestScore = 0;
+
+      function scoreH(h) {
+        if (!h) return 0;
+        var s = 0;
+        if (/kbgrid_table_0|timetable_con/i.test(h)) s += 95;
+        if (/new\s+TaskActivity\s*\(/i.test(h)) s += 100;
+        if (/id=["']Table1["']/i.test(h)) s += 95;
+        if (/kbcontent|kbtable/i.test(h)) s += 95;
+        if (/考试时间|考场教室|座位号|期末考试/.test(h) && /<table/i.test(h)) s += 85;
+        if (/<table[\s\S]*(?:星期一|周一)/i.test(h)) s += 60;
+        return s;
+      }
+
+      function scan(w, d) {
+        if (d > 4) return;
+        try {
+          if (Array.isArray(w.__QINGKE_CAPTURED_JSONS__)) {
+            for (var k = 0; k < w.__QINGKE_CAPTURED_JSONS__.length; k++) {
+              var entry = w.__QINGKE_CAPTURED_JSONS__[k];
+              if (entry && entry.content) jsonList.push(entry);
             }
-            var fs = w.document.querySelectorAll('iframe, frame');
+          } else if (w.__QINGKE_CAPTURED_JSON__ && w.__QINGKE_CAPTURED_JSON__.content) {
+            jsonList.push(w.__QINGKE_CAPTURED_JSON__);
+          }
+          var doc = w.document;
+          if (doc && doc.documentElement) {
+            var h = doc.documentElement.outerHTML;
+            var sc = scoreH(h);
+            if (sc > bestScore) {
+              bestScore = sc;
+              bestHtml = h;
+            }
+            var fs = doc.querySelectorAll('iframe, frame');
             for (var i = 0; i < fs.length; i++) {
               try {
-                var cw = fs[i].contentWindow;
-                var cd = fs[i].contentDocument || (cw && cw.document);
-                if (cd && cd.documentElement) {
-                  var h = cd.documentElement.outerHTML;
-                  if (/kbgrid_table_0|timetable_con|Table1|kbtable|kbcontent|TaskActivity|考试时间|考场教室|星期一|周一/i.test(h)) {
-                    bestHtml = h;
-                  }
-                  scan(cw, d + 1);
-                }
+                if (fs[i].contentWindow) scan(fs[i].contentWindow, d + 1);
               } catch (e2) {}
             }
-          } catch (e3) {}
-        }
-        scan(window, 0);
-        if (!content) content = bestHtml;
+          }
+        } catch (e3) {}
       }
+      scan(window, 0);
+
+      // Sort captured JSONs descending by itemCount so richest schedule always tries first!
+      jsonList.sort(function(a, b) { return (b.itemCount || 0) - (a.itemCount || 0); });
+      var jsonCandidates = jsonList.map(function(x) { return x.content; });
 
       fetch('/api/portal/handoff', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ content: content, url: ORIGINAL_URL, title: document.title || '' })
+        body: JSON.stringify({
+          content: bestHtml,
+          jsonCandidates: jsonCandidates,
+          url: ORIGINAL_URL,
+          title: document.title || '',
+          sid: SID
+        })
       })
         .then(function(r) { return r.json(); })
         .then(function(res) {
           if (res && res.id) {
-            window.location.href = '/#/pages/webview-sync/index?handoff=' + encodeURIComponent(res.id) + '&url=' + encodeURIComponent(ORIGINAL_URL);
+            window.location.href = window.location.origin + '/#/pages/webview-sync/index?handoff=' + encodeURIComponent(res.id) + '&sid=' + encodeURIComponent(SID) + '&url=' + encodeURIComponent(ORIGINAL_URL);
           } else {
             extractBtn.textContent = '提取失败，请重试';
           }
@@ -846,13 +931,23 @@ try {
     for (const [k, v] of handoffStore.entries()) {
       if (now - v.createdAt > HANDOFF_TTL_MS) handoffStore.delete(k);
     }
-    const body = (req.body || {}) as { content?: string; url?: string; title?: string };
-    if (!body.content) return reply.code(400).send({ error: '缺少提取内容' });
+    const body = (req.body || {}) as {
+      content?: string;
+      jsonCandidates?: string[];
+      url?: string;
+      title?: string;
+      sid?: string;
+    };
+    if (!body.content && (!body.jsonCandidates || body.jsonCandidates.length === 0)) {
+      return reply.code(400).send({ error: '缺少提取内容' });
+    }
     const id = `ho_${crypto.randomBytes(6).toString('hex')}`;
     handoffStore.set(id, {
-      content: String(body.content),
+      content: String(body.content || ''),
+      jsonCandidates: Array.isArray(body.jsonCandidates) ? body.jsonCandidates : [],
       url: String(body.url || ''),
       title: String(body.title || ''),
+      sid: body.sid ? String(body.sid) : undefined,
       createdAt: now,
     });
     return reply.send({ id });
