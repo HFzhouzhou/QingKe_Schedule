@@ -39,13 +39,17 @@
               <text class="clock-sec">:{{ live.nowSecondsText }}</text>
             </view>
 
-            <view v-if="live.mode === 'in-class'" class="status-pill ongoing">
+            <view v-if="live.mode === 'in-class'" class="status-pill ongoing" :class="{ 'exam-pill': live.activeClass?.isExam }">
               <view class="pulse-dot" />
-              <text class="status-pill-text">上课中 · 剩 {{ live.activeClass?.remainingMinutes }} 分钟</text>
+              <text class="status-pill-text">
+                {{ live.activeClass?.isExam ? '考试中' : '上课中' }} · 剩 {{ live.activeClass?.remainingMinutes }} 分钟
+              </text>
             </view>
-            <view v-else-if="live.mode === 'upcoming'" class="status-pill upcoming">
+            <view v-else-if="live.mode === 'upcoming'" class="status-pill upcoming" :class="{ 'exam-pill': live.nextClass?.isExam }">
               <view class="blue-dot" />
-              <text class="status-pill-text">{{ formatCountdown(live.nextClass?.remainingMinutes || 0) }}后上课</text>
+              <text class="status-pill-text">
+                {{ formatCountdown(live.nextClass?.remainingMinutes || 0) }}后{{ live.nextClass?.isExam ? '开考' : '上课' }}
+              </text>
             </view>
             <view v-else-if="live.mode === 'done-today'" class="status-pill done">
               <text class="status-pill-text">今日已结课</text>
@@ -127,6 +131,26 @@
         </view>
       </view>
 
+      <!-- ============ APPLE MINIMAL FINAL EXAM STRIP ============ -->
+      <view class="exam-strip-wrap">
+        <view class="exam-strip" @tap="showExamSheet = true">
+          <view class="es-left">
+            <view class="es-badge">期末考</view>
+            <text v-if="nextUpcomingExam" class="es-text">
+              {{ examDaysLabel(nextUpcomingExam.examDate) }} · {{ nextUpcomingExam.courseName }}
+              {{ nextUpcomingExam.seatNumber ? `(${nextUpcomingExam.seatNumber})` : '' }}
+            </text>
+            <text v-else class="es-text muted">
+              一键同步课表期末考试到课表并开启考前提醒
+            </text>
+          </view>
+          <view class="es-right">
+            <text v-if="store.exams.length > 0" class="es-count">{{ store.exams.length }}场</text>
+            <text class="es-chevron">›</text>
+          </view>
+        </view>
+      </view>
+
       <!-- ============ APPLE SEGMENTED CONTROL (今日 / 周课表) ============ -->
       <view class="seg-container">
         <view class="apple-segmented">
@@ -165,7 +189,7 @@
           class="today-card anim-card-rise"
           :class="[`state-${item.status}`]"
           :style="{ animationDelay: `${idx * 55}ms` }"
-          @tap="openCourseById(item.courseId, item.sessionId)"
+          @tap="item.isExam ? (showExamSheet = true) : openCourseById(item.courseId, item.sessionId)"
         >
           <view class="tc-accent" :style="{ backgroundColor: item.color }" />
 
@@ -318,6 +342,26 @@
                     </view>
                   </view>
                 </view>
+
+                <!-- Fused Final Exam Cards Right Inside the Weekly Timetable Grid! -->
+                <view
+                  v-for="ex in examsByDay[d.dayOfWeek] || []"
+                  :key="'ex-' + ex.examId"
+                  class="wk-card-slot exam-slot"
+                  :style="getExamBoxStyle(ex)"
+                  @tap="showExamSheet = true"
+                >
+                  <view class="wk-exam-tile">
+                    <view class="tile-bar exam-bar" />
+                    <view class="tile-content">
+                      <text class="exam-mini-tag">期末考</text>
+                      <text class="tile-name exam-title">{{ ex.courseName }}</text>
+                      <text class="tile-room exam-room">
+                        {{ ex.room }}{{ ex.seatNumber ? `·${ex.seatNumber}` : '' }}
+                      </text>
+                    </view>
+                  </view>
+                </view>
               </view>
             </view>
           </view>
@@ -389,6 +433,79 @@
             <view class="act-danger" @tap="confirmDeleteCourse(selectedCourse.id)">删除</view>
           </view>
         </view>
+      </view>
+    </view>
+
+    <!-- ============ APPLE MINIMAL FINAL EXAM SHEET ============ -->
+    <view v-if="showExamSheet" class="sheet-mask" @tap="showExamSheet = false">
+      <view class="apple-sheet exam-sheet" @tap.stop>
+        <view class="sheet-grabber" />
+        <view class="sheet-head">
+          <view class="sheet-title-col">
+            <text class="sheet-title">📝 期末考试安排</text>
+            <text class="sheet-sub">
+              同步后自动融入周课表显示，并在考前 1 天与 60 分钟自动提醒
+            </text>
+          </view>
+          <text class="sheet-link" @tap="showAddExamForm = !showAddExamForm">
+            {{ showAddExamForm ? '收起' : '+ 添加' }}
+          </text>
+        </view>
+
+        <!-- One-Click Sync Final Exams CTA -->
+        <view class="exam-sync-cta" @tap="oneClickSyncExams">
+          <view class="cta-col">
+            <text class="cta-title">⚡ 一键把课表期末考试同步过来</text>
+            <text class="cta-sub">自动关联本学期课程、填入周课表并开启考前双重提醒</text>
+          </view>
+          <text class="cta-arrow">→</text>
+        </view>
+
+        <view class="quick-links exam-qlinks">
+          <view class="qlink" @tap="openExamPortalWebView">🌐 从教务考试页抓取</view>
+          <view class="qlink" @tap="exportExamsToCalendar">📅 同步到系统日历</view>
+        </view>
+
+        <!-- Compact Inline Add Exam Form -->
+        <view v-if="showAddExamForm" class="inline-exam-form">
+          <input v-model="newExam.courseName" class="ef-input" placeholder="考试科目（如：高等数学）" />
+          <view class="ef-row">
+            <input v-model="newExam.examDate" class="ef-input half" placeholder="日期 YYYY-MM-DD" />
+            <input v-model="newExam.startTime" class="ef-input half" placeholder="开始 09:00" />
+            <input v-model="newExam.endTime" class="ef-input half" placeholder="结束 11:00" />
+          </view>
+          <view class="ef-row">
+            <input v-model="newExam.room" class="ef-input half" placeholder="考场教室" />
+            <input v-model="newExam.seatNumber" class="ef-input half" placeholder="座位号（如 18号）" />
+          </view>
+          <view class="act-primary" @tap="saveManualExam">保存并同步进课表</view>
+        </view>
+
+        <!-- Exam List -->
+        <scroll-view scroll-y class="exam-list-scroll">
+          <view v-if="store.exams.length === 0" class="exam-empty">
+            <text>暂无期末考试，点击上方按钮一键同步即可</text>
+          </view>
+          <view v-for="ex in store.exams" :key="ex.id" class="exam-card-row">
+            <view class="ec-left">
+              <view class="ec-top">
+                <text class="ec-name">{{ ex.courseName }}</text>
+                <view class="ec-days" :class="{ urgent: examDaysNum(ex.examDate) <= 7 }">
+                  <text>{{ examDaysLabel(ex.examDate) }}</text>
+                </view>
+              </view>
+              <text class="ec-meta">
+                {{ ex.examDate }} {{ ex.startTime }}–{{ ex.endTime }} · 📍 {{ ex.room }}
+                {{ ex.seatNumber ? ` · 座位 ${ex.seatNumber}` : '' }}
+              </text>
+              <view class="ec-actions">
+                <text class="ec-link" @tap="jumpToExamWeek(ex.examDate)">在周课表查看</text>
+                <text class="ec-link" @tap="writeSingleExamToCalendar(ex)">写系统日历</text>
+                <text class="ec-link del" @tap="store.deleteExam(ex.id)">删除</text>
+              </view>
+            </view>
+          </view>
+        </scroll-view>
       </view>
     </view>
 
@@ -473,25 +590,46 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref } from 'vue';
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue';
 import { onShareAppMessage, onShow } from '@dcloudio/uni-app';
 import {
+  buildWeeklyExamCards,
   buildWeeklyGrid,
   COLOR_PALETTES,
   formatWeeks,
   getActiveTimeSlots,
   getDatesForWeek,
   getLiveClassStatus,
+  getSemesterWeekInfo,
+  parseLocalDate,
+  type ExamItem,
   type GridCourseCard,
+  type GridExamCard,
   type GridSlotCluster,
 } from '@qingke/core';
 import { useAppStore } from '../../stores/app';
-import { addClassToNativeCalendar, getNextOccurrenceDateForSession } from '../../utils/platform';
+import { getServerBaseUrl } from '../../utils/api';
+import {
+  addClassToNativeCalendar,
+  exportScheduleIcsLocally,
+  getNextOccurrenceDateForSession,
+  registerPlatformClassReminders,
+} from '../../utils/platform';
 
 const store = useAppStore();
 const viewMode = ref<'today' | 'week'>('today');
 const showWeekPicker = ref(false);
 const showSyncSheet = ref(false);
+const showExamSheet = ref(false);
+const showAddExamForm = ref(false);
+const newExam = reactive({
+  courseName: '',
+  examDate: '2026-12-22',
+  startTime: '09:00',
+  endTime: '11:00',
+  room: '',
+  seatNumber: '',
+});
 const activeCluster = ref<GridSlotCluster | null>(null);
 const selectedCard = ref<GridCourseCard | null>(null);
 const weekAnimClass = ref('');
@@ -540,7 +678,7 @@ const live = computed(() => {
       tomorrowFirst: null,
     };
   }
-  return getLiveClassStatus(sch, theme.value.paletteId, nowTick.value);
+  return getLiveClassStatus(sch, theme.value.paletteId, nowTick.value, store.exams);
 });
 
 const isViewingCurrentWeek = computed(
@@ -588,6 +726,26 @@ const clustersByDay = computed(() => {
     map[c.dayOfWeek].push(c);
   }
   return map;
+});
+
+const examsByDay = computed(() => {
+  const sch = store.currentSchedule;
+  if (!sch) return {} as Record<number, GridExamCard[]>;
+  const list = buildWeeklyExamCards(store.exams, sch, store.selectedWeek);
+  const map: Record<number, GridExamCard[]> = {};
+  for (const ex of list) {
+    if (!map[ex.dayOfWeek]) map[ex.dayOfWeek] = [];
+    map[ex.dayOfWeek].push(ex);
+  }
+  return map;
+});
+
+const nextUpcomingExam = computed(() => {
+  const today = new Date(nowTick.value.getFullYear(), nowTick.value.getMonth(), nowTick.value.getDate());
+  const upcoming = store.exams
+    .filter((ex) => parseLocalDate(ex.examDate).getTime() >= today.getTime())
+    .sort((a, b) => a.examDate.localeCompare(b.examDate) || a.startTime.localeCompare(b.startTime));
+  return upcoming[0] || store.exams[0] || null;
 });
 
 const activeClusterCards = computed(() =>
@@ -643,6 +801,107 @@ function getClusterBoxStyle(cluster: GridSlotCluster) {
     top: `${top}rpx`,
     height: `${span * rowHeightRpx - 8}rpx`,
   };
+}
+
+function getExamBoxStyle(ex: GridExamCard) {
+  const top = (ex.startSection - 1) * rowHeightRpx + 4;
+  const span = Math.max(2, ex.endSection - ex.startSection + 1);
+  return {
+    top: `${top}rpx`,
+    height: `${span * rowHeightRpx - 8}rpx`,
+  };
+}
+
+function examDaysNum(dateStr: string): number {
+  const target = parseLocalDate(dateStr);
+  const today = new Date(nowTick.value.getFullYear(), nowTick.value.getMonth(), nowTick.value.getDate());
+  return Math.round((target.getTime() - today.getTime()) / 86400000);
+}
+
+function examDaysLabel(dateStr: string): string {
+  const d = examDaysNum(dateStr);
+  if (d === 0) return '今天开考';
+  if (d > 0) return `剩 ${d} 天`;
+  return '已结束';
+}
+
+async function oneClickSyncExams() {
+  try {
+    const res = await store.syncExamsFromCurrentSchedule();
+    registerPlatformClassReminders(store.upcomingReminders).catch(() => {});
+    uni.showToast({
+      title: `已同步 ${res.totalCount} 场期末考入课表并开启提醒`,
+      icon: 'success',
+      duration: 2400,
+    });
+  } catch (err) {
+    uni.showToast({ title: err instanceof Error ? err.message : '同步失败', icon: 'none' });
+  }
+}
+
+function openExamPortalWebView() {
+  showExamSheet.value = false;
+  const target = `${getServerBaseUrl()}/api/portal/demo-school?page=exams`;
+  uni.navigateTo({
+    url: `/pages/webview-sync/index?url=${encodeURIComponent(target)}&school=${encodeURIComponent(
+      store.currentSchedule?.schoolBinding?.schoolName || '期末考试查询'
+    )}`,
+  });
+}
+
+function exportExamsToCalendar() {
+  const sch = store.currentSchedule;
+  if (!sch) return;
+  exportScheduleIcsLocally(
+    sch,
+    store.preferences.reminder.defaultLeadMinutes,
+    store.preferences.reminder.holidayDates,
+    store.exams
+  );
+}
+
+function writeSingleExamToCalendar(ex: ExamItem) {
+  addClassToNativeCalendar({
+    title: `📝【期末考试】${ex.courseName}`,
+    location: ex.seatNumber ? `${ex.room} (座位${ex.seatNumber})` : ex.room,
+    description: ex.note || '期末考试提醒 · 请携带学生证与身份证',
+    dateStr: ex.examDate,
+    startTime: ex.startTime,
+    endTime: ex.endTime,
+    leadMinutes: ex.reminderMinutes ?? 60,
+  });
+}
+
+function jumpToExamWeek(dateStr: string) {
+  const sch = store.currentSchedule;
+  if (!sch) return;
+  const info = getSemesterWeekInfo(sch.semesterStartDate, sch.totalWeeks, parseLocalDate(dateStr));
+  store.setSelectedWeek(info.clampedWeek);
+  viewMode.value = 'week';
+  showExamSheet.value = false;
+  uni.showToast({ title: `已定位至第 ${info.clampedWeek} 周考试日`, icon: 'none' });
+}
+
+function saveManualExam() {
+  if (!newExam.courseName.trim()) {
+    uni.showToast({ title: '请输入考试科目', icon: 'none' });
+    return;
+  }
+  store.addExam({
+    courseName: newExam.courseName.trim(),
+    examDate: newExam.examDate.trim() || '2026-12-22',
+    startTime: newExam.startTime.trim() || '09:00',
+    endTime: newExam.endTime.trim() || '11:00',
+    room: newExam.room.trim() || '待定考场',
+    seatNumber: newExam.seatNumber.trim() || undefined,
+    source: 'manual',
+    reminderMinutes: 60,
+  });
+  newExam.courseName = '';
+  newExam.room = '';
+  newExam.seatNumber = '';
+  showAddExamForm.value = false;
+  uni.showToast({ title: '已添加并同步进课表', icon: 'success' });
 }
 
 function getTileStyle(card: GridCourseCard) {
@@ -907,9 +1166,22 @@ onShareAppMessage(() => ({
     .today-card,
     .week-card,
     .empty-apple-card,
-    .apple-sheet {
+    .apple-sheet,
+    .exam-strip {
       background: #1c1c1e;
       box-shadow: 0 12rpx 36rpx rgba(0, 0, 0, 0.45);
+    }
+    .es-text,
+    .ec-name {
+      color: #f5f5f7;
+    }
+    .exam-card-row,
+    .inline-exam-form {
+      background: #2c2c2e;
+    }
+    .ef-input {
+      background: #1c1c1e;
+      color: #f5f5f7;
     }
     .glass-pill,
     .glass-circle,
@@ -1112,6 +1384,234 @@ onShareAppMessage(() => ({
   &.rest {
     background: rgba(142, 142, 147, 0.14);
     color: #6e6e73;
+  }
+  &.exam-pill {
+    background: rgba(255, 59, 48, 0.14) !important;
+    color: #ff3b30 !important;
+  }
+}
+
+/* ============ Apple Minimal Exam Strip ============ */
+.exam-strip-wrap {
+  padding: 0 28rpx 18rpx;
+}
+
+.exam-strip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 18rpx 24rpx;
+  border-radius: 26rpx;
+  background: #ffffff;
+  box-shadow: 0 6rpx 20rpx rgba(255, 59, 48, 0.06);
+  border: 1rpx solid rgba(255, 59, 48, 0.14);
+  transition: transform 0.18s cubic-bezier(0.22, 1, 0.36, 1);
+
+  &:active {
+    transform: scale(0.98);
+  }
+}
+
+.es-left {
+  display: flex;
+  align-items: center;
+  gap: 12rpx;
+  flex: 1;
+  overflow: hidden;
+}
+
+.es-badge {
+  font-size: 20rpx;
+  font-weight: 700;
+  padding: 6rpx 14rpx;
+  border-radius: 999rpx;
+  background: rgba(255, 59, 48, 0.12);
+  color: #ff3b30;
+  flex-shrink: 0;
+}
+
+.es-text {
+  font-size: 24rpx;
+  font-weight: 600;
+  color: #1d1d1f;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+
+  &.muted {
+    color: #6e6e73;
+    font-weight: 500;
+  }
+}
+
+.es-right {
+  display: flex;
+  align-items: center;
+  gap: 8rpx;
+  margin-left: 10rpx;
+  flex-shrink: 0;
+}
+
+.es-count {
+  font-size: 22rpx;
+  font-weight: 700;
+  color: #ff3b30;
+}
+
+.es-chevron {
+  font-size: 30rpx;
+  color: #aeaeb2;
+}
+
+/* ============ Fused Exam Tile Inside Weekly Grid ============ */
+.exam-slot {
+  z-index: 4;
+}
+
+.wk-exam-tile {
+  width: 100%;
+  height: 100%;
+  display: flex;
+  overflow: hidden;
+  border-radius: 12px;
+  background: rgba(255, 59, 48, 0.14);
+  box-shadow: 0 4rpx 14rpx rgba(255, 59, 48, 0.16);
+}
+
+.exam-bar {
+  background-color: #ff3b30 !important;
+}
+
+.exam-mini-tag {
+  display: inline-block;
+  align-self: flex-start;
+  font-size: 16rpx;
+  font-weight: 700;
+  padding: 2rpx 8rpx;
+  border-radius: 6rpx;
+  background: #ff3b30;
+  color: #ffffff;
+  margin-bottom: 4rpx;
+}
+
+.exam-title {
+  color: #b91c1c !important;
+}
+
+.exam-room {
+  color: #dc2626 !important;
+}
+
+/* ============ Exam Bottom Sheet ============ */
+.exam-sync-cta {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 24rpx 26rpx;
+  border-radius: 26rpx;
+  background: linear-gradient(135deg, #ff3b30 0%, #ff6b6b 100%);
+  color: #ffffff;
+  box-shadow: 0 10rpx 24rpx rgba(255, 59, 48, 0.26);
+  margin-bottom: 14rpx;
+}
+
+.exam-qlinks {
+  margin-top: 0;
+  margin-bottom: 18rpx;
+}
+
+.inline-exam-form {
+  background: #f5f5f7;
+  border-radius: 22rpx;
+  padding: 18rpx;
+  margin-bottom: 18rpx;
+}
+
+.ef-row {
+  display: flex;
+  gap: 10rpx;
+}
+
+.ef-input {
+  height: 70rpx;
+  line-height: 70rpx;
+  padding: 0 16rpx;
+  border-radius: 14rpx;
+  background: #ffffff;
+  font-size: 24rpx;
+  margin-bottom: 10rpx;
+
+  &.half {
+    flex: 1;
+  }
+}
+
+.exam-list-scroll {
+  max-height: 460rpx;
+}
+
+.exam-empty {
+  text-align: center;
+  padding: 40rpx 0;
+  font-size: 24rpx;
+  color: #86868b;
+}
+
+.exam-card-row {
+  padding: 20rpx;
+  border-radius: 22rpx;
+  background: #f5f5f7;
+  margin-bottom: 12rpx;
+}
+
+.ec-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12rpx;
+}
+
+.ec-name {
+  font-size: 28rpx;
+  font-weight: 700;
+  color: #1d1d1f;
+}
+
+.ec-days {
+  padding: 6rpx 16rpx;
+  border-radius: 999rpx;
+  background: rgba(0, 113, 227, 0.12);
+  color: #0071e3;
+  font-size: 21rpx;
+  font-weight: 700;
+
+  &.urgent {
+    background: rgba(255, 59, 48, 0.14);
+    color: #ff3b30;
+  }
+}
+
+.ec-meta {
+  display: block;
+  font-size: 22rpx;
+  color: #6e6e73;
+  margin-top: 8rpx;
+}
+
+.ec-actions {
+  display: flex;
+  gap: 24rpx;
+  margin-top: 12rpx;
+}
+
+.ec-link {
+  font-size: 22rpx;
+  font-weight: 600;
+  color: #0071e3;
+
+  &.del {
+    color: #ff3b30;
+    margin-left: auto;
   }
 }
 

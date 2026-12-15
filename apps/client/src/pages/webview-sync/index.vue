@@ -63,7 +63,7 @@
         @tap="triggerAdaptiveExtract"
       >
         <text class="dock-spark">✨</text>
-        <text>{{ extracting ? '正在自适应识别...' : '自适应识别当前页课表并应用' }}</text>
+        <text>{{ extracting ? '正在自适应识别...' : '自适应识别当前页（课表/考试）并应用' }}</text>
       </view>
     </view>
 
@@ -337,6 +337,26 @@ function onAppWebViewMessage(e: { detail?: { data?: Array<Record<string, unknown
 }
 
 async function handleExtractedHtml(rawHtml: string, pageUrl: string, pageTitle: string) {
+  // 1. First detect if the student opened a Final Exam Schedule page (考试安排查询页)
+  const looksLikeExamPage =
+    /考试时间|期末考试|考场教室|座位号|cxxsksap|kscx_cx/i.test(rawHtml) &&
+    !/kbgrid_table_0|timetable_con|new\s+TaskActivity/i.test(rawHtml);
+
+  if (looksLikeExamPage) {
+    const examRes = await store.syncExamsFromAcademicHtml(rawHtml);
+    if (examRes.matched) {
+      uni.showToast({
+        title: `已同步 ${examRes.totalCount} 场期末考试到课表并开启提醒！`,
+        icon: 'success',
+        duration: 2400,
+      });
+      setTimeout(() => {
+        uni.switchTab({ url: '/pages/index/index' });
+      }, 600);
+      return;
+    }
+  }
+
   const guessedName =
     schoolName.value.trim() ||
     pageTitle.replace(/教务管理系统|教务系统|个人课表|学期课表|[-_—|].*$/g, '').trim() ||
@@ -351,8 +371,19 @@ async function handleExtractedHtml(rawHtml: string, pageUrl: string, pageTitle: 
       schoolName: guessedName,
     });
   } catch (err) {
+    // Fallback: maybe it's an exam table without the obvious Chinese title keywords
+    const examFallback = await store.syncExamsFromAcademicHtml(rawHtml);
+    if (examFallback.matched) {
+      uni.showToast({
+        title: `已识别并同步 ${examFallback.totalCount} 场期末考试！`,
+        icon: 'success',
+        duration: 2400,
+      });
+      setTimeout(() => uni.switchTab({ url: '/pages/index/index' }), 600);
+      return;
+    }
     uni.showToast({
-      title: err instanceof Error ? err.message : '当前页面未检测到课表表格，请先点开个人课表页',
+      title: err instanceof Error ? err.message : '当前页面未检测到课表或考试表格',
       icon: 'none',
       duration: 2800,
     });

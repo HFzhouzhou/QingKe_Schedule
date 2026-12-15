@@ -4,6 +4,7 @@ import path from 'node:path';
 import Fastify, { type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import cors from '@fastify/cors';
 import {
+  buildSyncedExamsFromSchedule,
   buildWebViewExtractorScript,
   computeCourseDiff,
   createStarterDemoSchedule,
@@ -16,6 +17,8 @@ import {
   groupParsedIntoCourses,
   listProvinces,
   mergeScheduleSafely,
+  mergeSyncedExams,
+  parseAcademicExamsAuto,
   searchSchools,
   SYSTEM_TYPE_LABELS,
   TIME_TABLE_TEMPLATES,
@@ -301,10 +304,12 @@ export function buildServer(
       return reply.code(404).send({ error: '课表不存在' });
     }
     const rem = req.authUser!.preferences.reminder;
+    const exams = db.listExamsByOwner(req.authUser!.id, sch.id);
     const ics = exportScheduleToICS(
       sch,
       rem.defaultLeadMinutes,
-      rem.skipHolidays ? rem.holidayDates : []
+      rem.skipHolidays ? rem.holidayDates : [],
+      exams
     );
     return reply
       .header('Content-Type', 'text/calendar; charset=utf-8')
@@ -320,11 +325,13 @@ export function buildServer(
       return reply.code(404).send({ error: '课表不存在' });
     }
     const horizon = Math.min(30, Math.max(1, parseInt(days || '7', 10) || 7));
+    const exams = db.listExamsByOwner(req.authUser!.id, sch.id);
     const reminders = generateUpcomingReminders(
       sch,
       req.authUser!.preferences.reminder,
       new Date(),
-      horizon
+      horizon,
+      exams
     );
     return { reminders, settings: req.authUser!.preferences.reminder };
   });
@@ -356,6 +363,73 @@ export function buildServer(
     const { id } = req.params as { id: string };
     const ok = db.deleteExam(req.authUser!.id, id);
     return { ok };
+  });
+
+  // === One-Click Final Exam Sync (from academic exam page HTML/JSON or directly from current schedule!) ===
+  app.post('/api/sync/exams', async (req, reply) => {
+    const body = (req.body || {}) as {
+      scheduleId?: string;
+      mode?: 'payload' | 'from-schedule';
+      rawContent?: string;
+      scheduleSnapshot?: Schedule;
+      existingExams?: ExamItem[];
+    };
+
+    const authHeader = req.headers.authorization || '';
+    const rawToken = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
+    const tokenPayload = verifyAuthToken(rawToken);
+    const authUser = tokenPayload ? db.findUserById(tokenPayload.uid) : null;
+
+    const targetSchedule =
+      (authUser && body.scheduleId ? db.getScheduleById(body.scheduleId) : null) ||
+      body.scheduleSnapshot ||
+      null;
+    const scheduleId = targetSchedule?.id || body.scheduleId || 'local';
+    const existingExams =
+      authUser ? db.listExamsByOwner(authUser.id, scheduleId) : body.existingExams || [];
+
+    let incoming = [];
+    let sourceKind = 'from-schedule';
+
+    if (body.mode === 'payload' && body.rawContent?.trim()) {
+      const parsed = parseAcademicExamsAuto(body.rawContent);
+      if (!parsed.success || parsed.exams.length === 0) {
+        return reply.code(422).send({
+          error: parsed.warnings[0] || '未在页面中识别到期末考试安排',
+        });
+      }
+      incoming = parsed.exams;
+      sourceKind = parsed.sourceKind;
+    } else if (targetSchedule) {
+      incoming = buildSyncedExamsFromSchedule(targetSchedule);
+      if (incoming.length === 0) {
+        return reply.code(400).send({ error: '当前课表暂无课程可同步期末考试' });
+      }
+    } else {
+      return reply.code(400).send({ error: '请提供课表数据或教务考试页面源码' });
+    }
+
+    const { merged, addedCount, updatedCount } = mergeSyncedExams(
+      existingExams,
+      incoming,
+      scheduleId
+    );
+
+    if (authUser) {
+      for (const ex of merged) {
+        db.upsertExam(authUser.id, ex);
+      }
+    }
+
+    return reply.send({
+      success: true,
+      sourceKind,
+      addedCount,
+      updatedCount,
+      totalCount: merged.length,
+      exams: merged,
+      message: `已同步 ${merged.length} 场期末考试（新增 ${addedCount} 场 · 更新 ${updatedCount} 场）`,
+    });
   });
 
   // === Nationwide Schools Directory & Hot-Updatable Parser Scripts ===

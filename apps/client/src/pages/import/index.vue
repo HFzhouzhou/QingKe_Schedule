@@ -81,6 +81,21 @@
         </view>
       </view>
 
+      <!-- 2.8 Final Exam One-Click Sync Card -->
+      <view class="apple-card anim-rise" style="animation-delay: 100ms">
+        <view class="row-between">
+          <text class="card-heading no-mb">📝 期末考试一键同步</text>
+          <text class="exam-cnt-badge">已同步 {{ store.exams.length }} 场</text>
+        </view>
+        <text class="card-caption" style="margin-top: 8rpx">
+          一键把本学期课表科目同步为期末考试安排，或直接打开学校教务考试页自适应抓取，自动融入周课表并开启考前提醒。
+        </text>
+        <view class="dual-sync-btns">
+          <view class="exam-btn primary" @tap="oneClickSyncExamsHere">⚡ 一键同步期末考</view>
+          <view class="exam-btn ghost" @tap="openDemoExamPortal">🌐 教务考试页抓取</view>
+        </view>
+      </view>
+
       <!-- 3. Quick Pick Built-in Schools (Fills URL in 1 tap) -->
       <view class="apple-card anim-rise" style="animation-delay: 110ms">
         <view class="row-between">
@@ -321,6 +336,29 @@ function downloadSamplePdf() {
   uni.setClipboardData({
     data: url,
     success: () => uni.showToast({ title: '示例 PDF 下载链接已复制', icon: 'none' }),
+  });
+}
+
+async function oneClickSyncExamsHere() {
+  try {
+    const res = await store.syncExamsFromCurrentSchedule();
+    uni.showToast({
+      title: `已同步 ${res.totalCount} 场期末考并开启提醒！`,
+      icon: 'success',
+      duration: 2200,
+    });
+    setTimeout(() => uni.switchTab({ url: '/pages/index/index' }), 500);
+  } catch (err) {
+    uni.showToast({ title: err instanceof Error ? err.message : '同步失败', icon: 'none' });
+  }
+}
+
+function openDemoExamPortal() {
+  const examUrl = `${getServerBaseUrl()}/api/portal/demo-school?page=exams`;
+  uni.navigateTo({
+    url: `/pages/webview-sync/index?url=${encodeURIComponent(examUrl)}&school=${encodeURIComponent(
+      '星河大学（期末考试安排）'
+    )}`,
   });
 }
 </script>
@@ -569,6 +607,38 @@ function downloadSamplePdf() {
 
 .pdf-sep {
   color: #aeaeb2;
+}
+
+.exam-cnt-badge {
+  font-size: 20rpx;
+  padding: 6rpx 14rpx;
+  border-radius: 999rpx;
+  background: rgba(255, 59, 48, 0.12);
+  color: #ff3b30;
+  font-weight: 700;
+}
+
+.dual-sync-btns {
+  display: flex;
+  gap: 14rpx;
+}
+
+.exam-btn {
+  flex: 1;
+  text-align: center;
+  padding: 22rpx 10rpx;
+  border-radius: 22rpx;
+  font-size: 25rpx;
+  font-weight: 700;
+
+  &.primary {
+    background: linear-gradient(135deg, #ff3b30 0%, #ff6b6b 100%);
+    color: #ffffff;
+  }
+  &.ghost {
+    background: rgba(255, 59, 48, 0.1);
+    color: #ff3b30;
+  }
 }
 
 .row-between {

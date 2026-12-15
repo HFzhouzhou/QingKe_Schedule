@@ -1,4 +1,4 @@
-import type { Schedule, ScheduledReminder } from '@qingke/core';
+import type { ExamItem, Schedule, ScheduledReminder } from '@qingke/core';
 import { exportScheduleToICS, getActiveTimeSlots, addDays } from '@qingke/core';
 
 export function getRuntimePlatform(): { code: 'mp-weixin' | 'app' | 'h5'; label: string } {
@@ -45,9 +45,10 @@ export function requestWechatLoginCode(): Promise<string> {
 export function exportScheduleIcsLocally(
   schedule: Schedule,
   leadMinutes = 15,
-  holidayDates: string[] = []
+  holidayDates: string[] = [],
+  exams: ExamItem[] = []
 ): void {
-  const ics = exportScheduleToICS(schedule, leadMinutes, holidayDates);
+  const ics = exportScheduleToICS(schedule, leadMinutes, holidayDates, exams);
 
   // #ifdef H5
   try {

@@ -113,9 +113,29 @@ export interface ExamItem {
   id: string;
   scheduleId: string;
   courseName: string;
+  courseCode?: string;
+  fingerprint?: string;
+  source?: 'official' | 'manual';
   examDate: string; // YYYY-MM-DD
   startTime: string; // HH:mm
   endTime: string; // HH:mm
+  room: string;
+  seatNumber?: string;
+  campus?: string;
+  note?: string;
+  reminderMinutes?: number; // default 60 min before exam
+  syncedAt?: string;
+}
+
+export interface GridExamCard {
+  examId: string;
+  courseName: string;
+  examDate: string;
+  dayOfWeek: number;
+  startSection: number;
+  endSection: number;
+  startTime: string;
+  endTime: string;
   room: string;
   seatNumber?: string;
   note?: string;
@@ -282,12 +302,13 @@ export interface FreeTimeSlot {
 
 export interface ScheduledReminder {
   id: string;
-  type: 'class' | 'morning-summary' | 'evening-summary';
+  type: 'class' | 'exam' | 'exam-eve' | 'morning-summary' | 'evening-summary';
   triggerAt: string; // ISO datetime string
   date: string; // YYYY-MM-DD
   title: string;
   body: string;
   courseId?: string;
+  examId?: string;
   courseName?: string;
   room?: string;
   leadMinutes?: number;
@@ -296,6 +317,9 @@ export interface ScheduledReminder {
 export interface TodayClassItem {
   courseId: string;
   sessionId: string;
+  examId?: string;
+  isExam?: boolean;
+  seatNumber?: string;
   courseName: string;
   displayName: string;
   room: string;

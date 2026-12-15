@@ -123,6 +123,55 @@ try {
   ${bridge}
 </body>
 </html>`;
+    } else if (page === 'exams') {
+      const now = new Date();
+      const fmtOffset = (days: number) => {
+        const dt = new Date(now.getFullYear(), now.getMonth(), now.getDate() + days);
+        return `${dt.getFullYear()}-${String(dt.getMonth() + 1).padStart(2, '0')}-${String(dt.getDate()).padStart(2, '0')}`;
+      };
+      html = `<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width,initial-scale=1" />
+  <title>星河大学教务管理系统 - 2026秋期末考试安排</title>
+  <style>
+    body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; background: #f5f5f7; color: #1d1d1f; padding: 14px 12px 96px; }
+    .bar { display: flex; justify-content: space-between; align-items: center; background: #fff; padding: 12px 14px; border-radius: 14px; margin-bottom: 12px; box-shadow: 0 2px 10px rgba(0,0,0,0.04); }
+    .bar-title { font-size: 15px; font-weight: 700; }
+    .bar-link { font-size: 12px; color: #0071e3; text-decoration: none; background: #eef5ff; padding: 6px 10px; border-radius: 999px; font-weight: 600; }
+    .hint { font-size: 12px; color: #b91c1c; background: #fef2f2; border: 1px solid #fecaca; padding: 9px 12px; border-radius: 12px; margin-bottom: 12px; }
+    table { width: 100%; border-collapse: collapse; background: #fff; border-radius: 14px; overflow: hidden; font-size: 12px; box-shadow: 0 2px 12px rgba(0,0,0,0.04); }
+    th, td { border: 1px solid #e5e5ea; padding: 10px 6px; text-align: center; }
+    th { background: #fff5f5; font-weight: 700; color: #991b1b; }
+  </style>
+</head>
+<body>
+  <div class="bar">
+    <div class="bar-title">📝 星河大学 · 2026秋期末考试安排</div>
+    <a class="bar-link" href="/api/portal/demo-school?page=timetable">返回学期课表</a>
+  </div>
+  <div class="hint">✅ 已到达期末考试安排页！点击下方蓝色按钮【自适应识别当前页并应用】，即可把所有期末考一键同步进课表与提醒！</div>
+  <table>
+    <tr>
+      <th>课程名称</th><th>考试时间</th><th>考场教室</th><th>座位号</th><th>备注</th>
+    </tr>
+    <tr>
+      <td>高等数学(上)</td><td>${fmtOffset(2)}(09:00-11:00)</td><td>明德楼-201</td><td>18</td><td>闭卷 · 带学生证</td>
+    </tr>
+    <tr>
+      <td>数据结构与算法</td><td>${fmtOffset(3)}(14:30-16:30)</td><td>信息楼-A305</td><td>07</td><td>闭卷</td>
+    </tr>
+    <tr>
+      <td>大学英语视听说</td><td>${fmtOffset(4)}(09:00-11:00)</td><td>外语楼-308</td><td>25</td><td>需自备调频耳机</td>
+    </tr>
+    <tr>
+      <td>人工智能导论</td><td>${fmtOffset(5)}(14:30-16:30)</td><td>逸夫楼-204</td><td>32</td><td>半开卷</td>
+    </tr>
+  </table>
+  ${bridge}
+</body>
+</html>`;
     } else {
       const mathRoom = isUpdated ? '智算中心-B402' : '明德楼-201';
       const extraFriRow = isUpdated
@@ -150,7 +199,10 @@ try {
 <body>
   <div class="bar">
     <div class="bar-title">星河大学 · 2026秋学期个人课表${isUpdated ? '（已调课版）' : ''}</div>
-    <a class="bar-link" href="/api/portal/demo-school?page=timetable&updated=${isUpdated ? '0' : '1'}">${isUpdated ? '切回原课表' : '模拟教务调课'}</a>
+    <div style="display:flex;gap:6px;">
+      <a class="bar-link" style="background:#fff1f2;color:#e11d48;" href="/api/portal/demo-school?page=exams">期末考试安排</a>
+      <a class="bar-link" href="/api/portal/demo-school?page=timetable&updated=${isUpdated ? '0' : '1'}">${isUpdated ? '切回原课表' : '模拟调课'}</a>
+    </div>
   </div>
   <div class="hint">✅ 已到达课表页面！现在点击下方蓝色悬浮按钮【自适应识别当前页课表并应用】即可自动解析并导入！</div>
   <table>

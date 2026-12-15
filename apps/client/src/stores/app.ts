@@ -1,5 +1,6 @@
 import { defineStore } from 'pinia';
 import {
+  buildSyncedExamsFromSchedule,
   computeCourseDiff,
   createCourseFingerprint,
   createStarterDemoSchedule,
@@ -10,6 +11,8 @@ import {
   getSemesterWeekInfo,
   groupParsedIntoCourses,
   mergeScheduleSafely,
+  mergeSyncedExams,
+  parseAcademicExamsAuto,
   TIME_TABLE_TEMPLATES,
   type AcademicSystemType,
   type Course,
@@ -93,7 +96,7 @@ export const useAppStore = defineStore('qingke-app', {
     upcomingReminders(): ReturnType<typeof generateUpcomingReminders> {
       const sch = this.currentSchedule;
       if (!sch) return [];
-      return generateUpcomingReminders(sch, this.preferences.reminder, new Date(), 7);
+      return generateUpcomingReminders(sch, this.preferences.reminder, new Date(), 14, this.exams);
     },
 
     allPendingTodos(): Array<{
@@ -986,6 +989,65 @@ export const useAppStore = defineStore('qingke-app', {
       if (getAuthToken()) {
         apiRequest(`/api/exams/${examId}`, { method: 'DELETE' }).catch(() => {});
       }
+    },
+
+    /**
+     * One-click sync final exams from current schedule courses into the exam schedule & weekly timetable.
+     */
+    async syncExamsFromCurrentSchedule(): Promise<{ addedCount: number; updatedCount: number; totalCount: number }> {
+      const sch = this.currentSchedule;
+      if (!sch || sch.courses.length === 0) {
+        throw new Error('当前课表暂无课程，请先导入或添加课程');
+      }
+      const incoming = buildSyncedExamsFromSchedule(sch);
+      const { merged, addedCount, updatedCount } = mergeSyncedExams(this.exams, incoming, sch.id);
+      this.exams = merged;
+      this.persistLocal();
+
+      if (getAuthToken()) {
+        apiRequest('/api/sync/exams', {
+          method: 'POST',
+          data: {
+            scheduleId: sch.id,
+            mode: 'from-schedule',
+            scheduleSnapshot: sch,
+          },
+        }).catch(() => {});
+      }
+
+      return { addedCount, updatedCount, totalCount: merged.length };
+    },
+
+    /**
+     * Parse and sync final exams from an academic portal exam page (HTML/JSON/CSV).
+     */
+    async syncExamsFromAcademicHtml(rawContent: string): Promise<{
+      matched: boolean;
+      addedCount: number;
+      updatedCount: number;
+      totalCount: number;
+    }> {
+      const parsed = parseAcademicExamsAuto(rawContent);
+      if (!parsed.success || parsed.exams.length === 0) {
+        return { matched: false, addedCount: 0, updatedCount: 0, totalCount: this.exams.length };
+      }
+      const schId = this.currentSchedule?.id || 'local';
+      const { merged, addedCount, updatedCount } = mergeSyncedExams(this.exams, parsed.exams, schId);
+      this.exams = merged;
+      this.persistLocal();
+
+      if (getAuthToken()) {
+        apiRequest('/api/sync/exams', {
+          method: 'POST',
+          data: {
+            scheduleId: schId,
+            mode: 'payload',
+            rawContent,
+          },
+        }).catch(() => {});
+      }
+
+      return { matched: true, addedCount, updatedCount, totalCount: merged.length };
     },
 
     // === Preferences (Reminders & Theme) ===

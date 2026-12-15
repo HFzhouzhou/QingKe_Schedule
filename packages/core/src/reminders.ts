@@ -1,4 +1,4 @@
-import type { ReminderSettings, Schedule, ScheduledReminder } from './types.js';
+import type { ExamItem, ReminderSettings, Schedule, ScheduledReminder } from './types.js';
 import { getActiveTimeSlots } from './templates.js';
 import { formatLocalDate, parseLocalDate } from './weeks.js';
 
@@ -30,7 +30,8 @@ export function generateUpcomingReminders(
   schedule: Schedule,
   settings: ReminderSettings,
   fromDate: Date = new Date(),
-  horizonDays = 7
+  horizonDays = 7,
+  exams: ExamItem[] = []
 ): ScheduledReminder[] {
   if (!settings.enabled) {
     return [];
@@ -150,6 +151,47 @@ export function generateUpcomingReminders(
           body: `明早第一节 ${first.startTime}《${first.courseName}》@${first.room}，记得设好闹钟`,
         });
       }
+    }
+  }
+
+  // Add Final Exam Reminders (1 day eve reminder + pre-exam lead reminder, default 60 min)
+  const horizonEndMs = fromDate.getTime() + Math.max(horizonDays, 14) * 86400000;
+  for (const ex of exams) {
+    const examStartDt = combineLocalDateTime(ex.examDate, ex.startTime);
+    if (examStartDt.getTime() < fromDate.getTime() || examStartDt.getTime() > horizonEndMs) {
+      continue;
+    }
+    const lead = ex.reminderMinutes ?? 60;
+    const preExamDt = new Date(examStartDt.getTime() - lead * 60 * 1000);
+    if (preExamDt.getTime() >= fromDate.getTime()) {
+      reminders.push({
+        id: `rem_exam_${ex.id}`,
+        type: 'exam',
+        triggerAt: formatIsoLocal(preExamDt),
+        date: formatLocalDate(preExamDt),
+        title: `📝 期末考试提醒：${ex.courseName}`,
+        body: `${lead} 分钟后（${ex.startTime}）在 ${ex.room}${ex.seatNumber ? `（座位 ${ex.seatNumber}）` : ''}开考，请带好证件！`,
+        examId: ex.id,
+        courseName: ex.courseName,
+        room: ex.room,
+        leadMinutes: lead,
+      });
+    }
+
+    // Previous evening 20:00 reminder
+    const eveDate = new Date(examStartDt.getFullYear(), examStartDt.getMonth(), examStartDt.getDate() - 1, 20, 0, 0);
+    if (eveDate.getTime() >= fromDate.getTime()) {
+      reminders.push({
+        id: `rem_exam_eve_${ex.id}`,
+        type: 'exam-eve',
+        triggerAt: formatIsoLocal(eveDate),
+        date: formatLocalDate(eveDate),
+        title: `📝 明日有期末考试：${ex.courseName}`,
+        body: `明日 ${ex.startTime}-${ex.endTime} · ${ex.room}${ex.seatNumber ? ` · 座位 ${ex.seatNumber}` : ''}，提前备好学生证与文具`,
+        examId: ex.id,
+        courseName: ex.courseName,
+        room: ex.room,
+      });
     }
   }
 

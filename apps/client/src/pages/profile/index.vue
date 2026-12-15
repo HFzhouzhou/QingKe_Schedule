@@ -10,8 +10,8 @@
       <view class="inset-group">
         <view class="setting-row">
           <view class="row-col">
-            <text class="row-title">开启上课提醒</text>
-            <text class="row-sub">自动按单双周精准推送，无课不打扰</text>
+            <text class="row-title">开启上课与考试提醒</text>
+            <text class="row-sub">上课按单双周提醒 · 期末考前 1 天与 60 分钟自动提醒</text>
           </view>
           <switch :checked="rem.enabled" color="#34C759" @change="onReminderToggle" />
         </view>
@@ -257,7 +257,7 @@ async function activateReminders() {
 function exportCalendar() {
   const sch = store.currentSchedule;
   if (!sch) return;
-  exportScheduleIcsLocally(sch, rem.value.defaultLeadMinutes, rem.value.holidayDates);
+  exportScheduleIcsLocally(sch, rem.value.defaultLeadMinutes, rem.value.holidayDates, store.exams);
 }
 
 function setSeason(season: SeasonMode) {

@@ -211,4 +211,34 @@ describe('@qingke/server - Multi-Platform Cloud Sync API', () => {
     assert.equal(cnRes.courses[0].room, '明德楼-201');
     assert.deepEqual(cnRes.courses[0].weeks, [1, 3, 5, 7, 9, 11, 13, 15]);
   });
+
+  it('syncs final exams from demo academic exam portal & from current schedule into cloud + ICS', async () => {
+    const examPage = await app.inject({ method: 'GET', url: '/api/portal/demo-school?page=exams' });
+    assert.equal(examPage.statusCode, 200);
+    assert.ok(examPage.body.includes('期末考试安排'));
+
+    const syncRes = await app.inject({
+      method: 'POST',
+      url: '/api/sync/exams',
+      headers: { authorization: `Bearer ${tokenA}` },
+      payload: {
+        scheduleId: scheduleAId,
+        mode: 'payload',
+        rawContent: examPage.body,
+      },
+    });
+    assert.equal(syncRes.statusCode, 200);
+    const syncBody = syncRes.json();
+    assert.equal(syncBody.success, true);
+    assert.equal(syncBody.exams.length, 4);
+
+    // Verify ICS calendar now includes synced final exams automatically!
+    const icsRes = await app.inject({
+      method: 'GET',
+      url: `/api/schedules/${scheduleAId}/calendar.ics`,
+      headers: { authorization: `Bearer ${tokenA}` },
+    });
+    assert.equal(icsRes.statusCode, 200);
+    assert.ok(icsRes.body.includes('期末考试'));
+  });
 });

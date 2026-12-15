@@ -15,5 +15,6 @@ export * from './parsers/shuwei.js';
 export * from './parsers/urp-wisedu.js';
 export * from './parsers/generic-table.js';
 export * from './parsers/ics.js';
+export * from './parsers/exams.js';
 export * from './parsers/webview-scripts.js';
 export * from './parsers/registry.js';

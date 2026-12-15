@@ -1,4 +1,4 @@
-import type { ParsedCourseInput, ParseResult, Schedule } from '../types.js';
+import type { ExamItem, ParsedCourseInput, ParseResult, Schedule } from '../types.js';
 import { getActiveTimeSlots } from '../templates.js';
 import { addDays, parseLocalDate } from '../weeks.js';
 import type { AcademicParserAdapter, ParserInput } from './types.js';
@@ -37,7 +37,8 @@ function toIcsDateTime(dateStr: string, timeHHMM: string): string {
 export function exportScheduleToICS(
   schedule: Schedule,
   defaultLeadMinutes = 15,
-  holidayDates: string[] = []
+  holidayDates: string[] = [],
+  exams: ExamItem[] = []
 ): string {
   const slots = getActiveTimeSlots(schedule);
   const slotMap = new Map(slots.map((s) => [s.section, s]));
@@ -102,6 +103,41 @@ export function exportScheduleToICS(
         lines.push('END:VEVENT');
       }
     }
+  }
+
+  // Export Final Exams as high-priority calendar events with 1-day + 60-min VALARMs
+  for (const ex of exams) {
+    const dtStart = toIcsDateTime(ex.examDate, ex.startTime);
+    const dtEnd = toIcsDateTime(ex.examDate, ex.endTime);
+    const lead = ex.reminderMinutes ?? 60;
+    const loc = ex.seatNumber ? `${ex.room} (座位 ${ex.seatNumber})` : ex.room;
+    const desc = [
+      `期末考试：${ex.courseName}`,
+      ex.seatNumber ? `座位号：${ex.seatNumber}` : '',
+      ex.note ? `备注：${ex.note}` : '请携带学生证、身份证及考试文具',
+    ]
+      .filter(Boolean)
+      .join('\n');
+
+    lines.push('BEGIN:VEVENT');
+    lines.push(`UID:exam-${ex.id}@qingke.app`);
+    lines.push(`DTSTAMP:${stamp}`);
+    lines.push(`DTSTART;TZID=Asia/Shanghai:${dtStart}`);
+    lines.push(`DTEND;TZID=Asia/Shanghai:${dtEnd}`);
+    lines.push(`SUMMARY:${escapeIcsText(`📝【期末考试】${ex.courseName}`)}`);
+    lines.push(`LOCATION:${escapeIcsText(loc)}`);
+    lines.push(`DESCRIPTION:${escapeIcsText(desc)}`);
+    lines.push('BEGIN:VALARM');
+    lines.push('ACTION:DISPLAY');
+    lines.push(`TRIGGER:-PT${lead}M`);
+    lines.push(`DESCRIPTION:${escapeIcsText(`期末考《${ex.courseName}》将于 ${lead} 分钟后在 ${loc} 开考`)}`);
+    lines.push('END:VALARM');
+    lines.push('BEGIN:VALARM');
+    lines.push('ACTION:DISPLAY');
+    lines.push('TRIGGER:-P1D');
+    lines.push(`DESCRIPTION:${escapeIcsText(`明日期末考：《${ex.courseName}》${ex.startTime} @ ${loc}`)}`);
+    lines.push('END:VALARM');
+    lines.push('END:VEVENT');
   }
 
   lines.push('END:VCALENDAR');

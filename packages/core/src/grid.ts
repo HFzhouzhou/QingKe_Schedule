@@ -1,7 +1,9 @@
 import type {
   Course,
+  ExamItem,
   FreeTimeSlot,
   GridCourseCard,
+  GridExamCard,
   GridSlotCluster,
   LiveClassStatus,
   Schedule,
@@ -9,7 +11,7 @@ import type {
   TodayClassItem,
 } from './types.js';
 import { getActiveTimeSlots, pickDeterministicColor } from './templates.js';
-import { formatWeeks, getSemesterWeekInfo, isCourseInWeek } from './weeks.js';
+import { formatLocalDate, formatWeeks, getSemesterWeekInfo, isCourseInWeek, parseLocalDate } from './weeks.js';
 
 /**
  * Build weekly timetable grid clusters for a specific week number.
@@ -216,10 +218,81 @@ function hhmmToMinutes(hhmm: string): number {
  *  - Or how many minutes until the next class and which room to walk to?
  *  - Complete today's timeline + tomorrow's first class preview!
  */
+/**
+ * Map final exams onto a specific week's timetable grid slots so exams appear
+ * directly inside the Weekly Timetable alongside regular classes!
+ */
+export function buildWeeklyExamCards(
+  exams: ExamItem[],
+  schedule: Schedule,
+  weekNumber: number
+): GridExamCard[] {
+  if (!exams || exams.length === 0) return [];
+  const slots = getActiveTimeSlots(schedule);
+  if (slots.length === 0) return [];
+
+  const semStart = parseLocalDate(schedule.semesterStartDate);
+  const cards: GridExamCard[] = [];
+
+  for (const ex of exams) {
+    const exDate = parseLocalDate(ex.examDate);
+    const diffDays = Math.floor((exDate.getTime() - semStart.getTime()) / 86400000);
+    if (diffDays < 0) continue;
+    const exWeek = Math.floor(diffDays / 7) + 1;
+    if (exWeek !== weekNumber) continue;
+
+    const dayOfWeek = exDate.getDay() || 7;
+    const sMin = hhmmToMinutes(ex.startTime);
+    const eMin = hhmmToMinutes(ex.endTime);
+
+    // Find closest matching section range from active bell schedule
+    let startSection = 1;
+    let bestStartDiff = Infinity;
+    let endSection = 2;
+    let bestEndDiff = Infinity;
+
+    for (const sl of slots) {
+      const slStart = hhmmToMinutes(sl.startTime);
+      const slEnd = hhmmToMinutes(sl.endTime);
+      const dStart = Math.abs(slStart - sMin);
+      if (dStart < bestStartDiff) {
+        bestStartDiff = dStart;
+        startSection = sl.section;
+      }
+      const dEnd = Math.abs(slEnd - eMin);
+      if (dEnd < bestEndDiff) {
+        bestEndDiff = dEnd;
+        endSection = sl.section;
+      }
+    }
+
+    if (endSection < startSection) {
+      endSection = Math.min(slots.length, startSection + 1);
+    }
+
+    cards.push({
+      examId: ex.id,
+      courseName: ex.courseName,
+      examDate: ex.examDate,
+      dayOfWeek,
+      startSection,
+      endSection,
+      startTime: ex.startTime,
+      endTime: ex.endTime,
+      room: ex.room,
+      seatNumber: ex.seatNumber,
+      note: ex.note,
+    });
+  }
+
+  return cards;
+}
+
 export function getLiveClassStatus(
   schedule: Schedule,
   paletteId: ThemeSettings['paletteId'] = 'morandi',
-  now: Date = new Date()
+  now: Date = new Date(),
+  exams: ExamItem[] = []
 ): LiveClassStatus {
   const weekInfo = getSemesterWeekInfo(schedule.semesterStartDate, schedule.totalWeeks, now);
   const weekdayLabels = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
@@ -234,44 +307,74 @@ export function getLiveClassStatus(
 
   const collectDayClasses = (targetDate: Date): TodayClassItem[] => {
     const info = getSemesterWeekInfo(schedule.semesterStartDate, schedule.totalWeeks, targetDate);
-    if (info.status !== 'in-term') return [];
-    const dow = targetDate.getDay() || 7;
+    const targetDateStr = formatLocalDate(targetDate);
     const list: TodayClassItem[] = [];
 
-    for (const course of schedule.courses) {
-      const color = course.customColor || pickDeterministicColor(course.fingerprint || course.name, paletteId);
-      const displayName = course.customNickname?.trim() || course.name;
-      for (const session of course.sessions) {
-        if (session.dayOfWeek !== dow) continue;
-        if (!isCourseInWeek(session.weeks, info.rawWeek)) continue;
-        const sSlot = slotMap.get(session.startSection);
-        const eSlot = slotMap.get(session.endSection);
-        if (!sSlot || !eSlot) continue;
-        const startMinutes = hhmmToMinutes(sSlot.startTime);
-        const endMinutes = hhmmToMinutes(eSlot.endTime);
+    // 1. Add final exams scheduled on this date first (always shown even in exam week!)
+    for (const ex of exams) {
+      if (ex.examDate !== targetDateStr) continue;
+      const startMinutes = hhmmToMinutes(ex.startTime);
+      const endMinutes = hhmmToMinutes(ex.endTime);
+      list.push({
+        courseId: ex.id,
+        sessionId: `exam_${ex.id}`,
+        examId: ex.id,
+        isExam: true,
+        seatNumber: ex.seatNumber,
+        courseName: ex.courseName,
+        displayName: `【期末考】${ex.courseName}`,
+        room: ex.seatNumber ? `${ex.room} · ${ex.seatNumber}` : ex.room,
+        teacher: '期末考试',
+        color: '#FF3B30',
+        startSection: 1,
+        endSection: 2,
+        startTime: ex.startTime,
+        endTime: ex.endTime,
+        startMinutes,
+        endMinutes,
+        status: 'upcoming',
+        progressPct: 0,
+        remainingMinutes: Math.max(0, startMinutes - nowMins),
+      });
+    }
 
-        list.push({
-          courseId: course.id,
-          sessionId: session.id,
-          courseName: course.name,
-          displayName,
-          room: session.room,
-          teacher: session.teacher,
-          color,
-          startSection: session.startSection,
-          endSection: session.endSection,
-          startTime: sSlot.startTime,
-          endTime: eSlot.endTime,
-          startMinutes,
-          endMinutes,
-          status: 'upcoming',
-          progressPct: 0,
-          remainingMinutes: Math.max(0, startMinutes - nowMins),
-        });
+    if (info.status === 'in-term') {
+      const dow = targetDate.getDay() || 7;
+      for (const course of schedule.courses) {
+        const color = course.customColor || pickDeterministicColor(course.fingerprint || course.name, paletteId);
+        const displayName = course.customNickname?.trim() || course.name;
+        for (const session of course.sessions) {
+          if (session.dayOfWeek !== dow) continue;
+          if (!isCourseInWeek(session.weeks, info.rawWeek)) continue;
+          const sSlot = slotMap.get(session.startSection);
+          const eSlot = slotMap.get(session.endSection);
+          if (!sSlot || !eSlot) continue;
+          const startMinutes = hhmmToMinutes(sSlot.startTime);
+          const endMinutes = hhmmToMinutes(eSlot.endTime);
+
+          list.push({
+            courseId: course.id,
+            sessionId: session.id,
+            courseName: course.name,
+            displayName,
+            room: session.room,
+            teacher: session.teacher,
+            color,
+            startSection: session.startSection,
+            endSection: session.endSection,
+            startTime: sSlot.startTime,
+            endTime: eSlot.endTime,
+            startMinutes,
+            endMinutes,
+            status: 'upcoming',
+            progressPct: 0,
+            remainingMinutes: Math.max(0, startMinutes - nowMins),
+          });
+        }
       }
     }
 
-    list.sort((a, b) => a.startSection - b.startSection || a.startMinutes - b.startMinutes);
+    list.sort((a, b) => a.startMinutes - b.startMinutes || a.startSection - b.startSection);
     return list;
   };
 
@@ -285,7 +388,9 @@ export function getLiveClassStatus(
       }
     : null;
 
-  if (weekInfo.status === 'before-term' || weekInfo.status === 'vacation') {
+  const todayClasses = collectDayClasses(now);
+
+  if ((weekInfo.status === 'before-term' || weekInfo.status === 'vacation') && todayClasses.length === 0) {
     return {
       mode: weekInfo.status,
       nowTimeText: `${nowHH}:${nowMM}`,
@@ -300,7 +405,6 @@ export function getLiveClassStatus(
     };
   }
 
-  const todayClasses = collectDayClasses(now);
   let activeClass: TodayClassItem | null = null;
   let nextClass: TodayClassItem | null = null;
 

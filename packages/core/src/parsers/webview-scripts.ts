@@ -41,6 +41,7 @@ export function buildWebViewExtractorScript(systemType?: AcademicSystemType): st
       if (/Pri_StuSel|kingosoft/i.test(html)) s += 85;
       if (/<table[\\s\\S]*星期一|周一/i.test(html)) s += 60;
       if (/第[一二三四五六七八九十1-9].*节/.test(html)) s += 20;
+      if (/考试时间|考场|座位号|期末考试/.test(html) && /<table/i.test(html)) s += 85;
       return s;
     }
 

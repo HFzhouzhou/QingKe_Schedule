@@ -1,6 +1,8 @@
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import {
+  buildSyncedExamsFromSchedule,
+  buildWeeklyExamCards,
   buildWeeklyGrid,
   compareFreeSlots,
   computeCourseDiff,
@@ -14,6 +16,8 @@ import {
   getSemesterWeekInfo,
   groupParsedIntoCourses,
   mergeScheduleSafely,
+  mergeSyncedExams,
+  parseAcademicExamsAuto,
   parseWeekBitstring,
   parseWeekExpression,
   searchSchools,
@@ -372,5 +376,52 @@ describe('@qingke/core - Weekly Grid, Free Slots, Reminders & School Search', ()
     const nightDone = getLiveClassStatus(demo, 'morandi', new Date(2026, 8, 7, 21, 0, 0));
     assert.equal(nightDone.mode, 'done-today');
     assert.ok(nightDone.tomorrowFirst);
+  });
+
+  it('parses academic final exams, merges from schedule, maps onto weekly grid & generates exam reminders + ICS', () => {
+    // 1. Parse Zhengfang exam JSON & unknown HTML table
+    const zfExamJson = JSON.stringify({
+      items: [
+        { kcmc: '高等数学(上)', kssj: '2026-09-10(09:00-11:00)', cdmc: '明德楼-201', zwh: '18' },
+      ],
+    });
+    const r1 = parseAcademicExamsAuto(zfExamJson);
+    assert.equal(r1.success, true);
+    assert.equal(r1.exams[0].examDate, '2026-09-10');
+    assert.equal(r1.exams[0].seatNumber, '18号');
+
+    const htmlExams = `
+      <table>
+        <tr><th>课程名称</th><th>考试时间</th><th>考场教室</th><th>座位号</th></tr>
+        <tr><td>数据结构与算法</td><td>2026年9月11日 14:30-16:30</td><td>信息楼-A305</td><td>7</td></tr>
+      </table>`;
+    const r2 = parseAcademicExamsAuto(htmlExams);
+    assert.equal(r2.success, true);
+    assert.equal(r2.exams[0].courseName, '数据结构与算法');
+    assert.equal(r2.exams[0].seatNumber, '7号');
+
+    // 2. Sync from schedule & map into Week 1 grid + reminders + ICS
+    const demo = createStarterDemoSchedule('u_exam', new Date(2026, 8, 7));
+    demo.semesterStartDate = '2026-09-07';
+    const synced = buildSyncedExamsFromSchedule(demo, new Date(2026, 8, 7));
+    assert.ok(synced.length >= 4);
+
+    const { merged } = mergeSyncedExams([], [...r1.exams, ...r2.exams], demo.id);
+    const week1Exams = buildWeeklyExamCards(merged, demo, 1);
+    assert.equal(week1Exams.length, 2);
+    assert.equal(week1Exams[0].dayOfWeek, 4); // Thu 2026-09-10
+
+    const reminders = generateUpcomingReminders(
+      demo,
+      getDefaultReminderSettings(),
+      new Date(2026, 8, 9, 12, 0),
+      7,
+      merged
+    );
+    assert.ok(reminders.some((r) => r.type === 'exam' && r.courseName === '高等数学(上)'));
+    assert.ok(reminders.some((r) => r.type === 'exam-eve' && r.courseName === '高等数学(上)'));
+
+    const ics = exportScheduleToICS(demo, 15, [], merged);
+    assert.ok(ics.includes('【期末考试】高等数学(上)'));
   });
 });
