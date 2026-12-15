@@ -26,8 +26,18 @@ export function buildWebViewExtractorScript(systemType?: AcademicSystemType): st
         window.webkit.messageHandlers.QingKeBridge.postMessage(msg);
       } else if (window.QingKeBridge && typeof window.QingKeBridge.postMessage === 'function') {
         window.QingKeBridge.postMessage(msg);
-      } else if (window.parent && window.parent !== window) {
-        window.parent.postMessage(payload, '*');
+      } else {
+        try {
+          if (window.top && window.top !== window) {
+            window.top.postMessage(payload, '*');
+          } else if (window.parent && window.parent !== window) {
+            window.parent.postMessage(payload, '*');
+          }
+        } catch (e) {
+          if (window.parent && window.parent !== window) {
+            window.parent.postMessage(payload, '*');
+          }
+        }
       }
     }
 

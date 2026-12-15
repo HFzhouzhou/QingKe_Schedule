@@ -39,7 +39,7 @@
         id="qingke-portal-frame"
         class="h5-iframe"
         :src="activeIframeSrc"
-        sandbox="allow-scripts allow-same-origin allow-forms allow-popups allow-modals"
+        sandbox="allow-scripts allow-same-origin allow-forms allow-modals"
         frameborder="0"
         @load="onIframeLoad"
       />
@@ -146,7 +146,7 @@ import { computed, onMounted, onUnmounted, ref } from 'vue';
 import { onLoad } from '@dcloudio/uni-app';
 import { buildWebViewExtractorScript, type AcademicSystemType } from '@qingke/core';
 import { useAppStore } from '../../stores/app';
-import { getServerBaseUrl } from '../../utils/api';
+import { apiRequest, getServerBaseUrl } from '../../utils/api';
 
 const store = useAppStore();
 const weekdayNames = ['', '一', '二', '三', '四', '五', '六', '日'];
@@ -201,6 +201,17 @@ onLoad((query) => {
   }
   if (query?.fast === '1') {
     statusHint.value = '已直达上次记住的学校教务入口，核对页面显示课表后点击下方按钮即可快速更新';
+  }
+  // Handle standalone-tab handoff payload seamlessly
+  const handoffId = safeDecode(query?.handoff);
+  if (handoffId) {
+    apiRequest<{ content: string; url: string; title: string }>(`/api/portal/handoff/${handoffId}`)
+      .then((res) => {
+        if (res?.content) {
+          handleExtractedHtml(res.content, res.url || rawUrl, res.title || '');
+        }
+      })
+      .catch(() => {});
   }
 });
 
@@ -342,54 +353,60 @@ function triggerAdaptiveExtract() {
         const title = doc?.title || lastLoadedTitle.value;
         const curUrl = lastLoadedUrl.value || activeNativeUrl.value;
 
-        // 1. Check captured XHR/fetch schedule/exam JSON (main window or nested iframes!)
-        let jsonPayload = win.__QINGKE_CAPTURED_JSON__?.content || '';
-        if (!jsonPayload && doc) {
-          const childFrames = doc.querySelectorAll('iframe, frame');
-          for (let i = 0; i < childFrames.length; i++) {
-            try {
-              const cw = (childFrames[i] as HTMLIFrameElement).contentWindow as unknown as {
-                __QINGKE_CAPTURED_JSON__?: { content?: string };
-              };
-              if (cw?.__QINGKE_CAPTURED_JSON__?.content) {
-                jsonPayload = cw.__QINGKE_CAPTURED_JSON__.content;
-                break;
-              }
-            } catch {
-              // ignore cross-origin child frame
+        // 1. Recursively scan main window + nested iframes (up to depth 4) for captured JSON or best schedule HTML
+        let jsonPayload = '';
+        let bestHtml = '';
+        let bestScore = -1;
+
+        const scoreHtml = (h: string): number => {
+          if (!h) return 0;
+          let sc = 0;
+          if (/new\s+TaskActivity\s*\(/i.test(h)) sc += 100;
+          if (/kbgrid_table_0|timetable_con/i.test(h)) sc += 95;
+          if (/id=["']Table1["']/i.test(h)) sc += 95;
+          if (/kbcontent|kbtable/i.test(h)) sc += 95;
+          if (/考试时间|考场教室|座位号|期末考试/.test(h) && /<table/i.test(h)) sc += 85;
+          if (/<table[\s\S]*(?:星期一|周一)/i.test(h)) sc += 65;
+          return sc;
+        };
+
+        const scanWin = (w: Window, depth: number) => {
+          if (depth > 4) return;
+          try {
+            const qkWin = w as unknown as { __QINGKE_CAPTURED_JSON__?: { content?: string } };
+            if (!jsonPayload && qkWin.__QINGKE_CAPTURED_JSON__?.content) {
+              jsonPayload = qkWin.__QINGKE_CAPTURED_JSON__.content;
             }
+            const d = w.document;
+            if (d?.documentElement) {
+              const h = d.documentElement.outerHTML;
+              const sc = scoreHtml(h);
+              if (sc > bestScore) {
+                bestScore = sc;
+                bestHtml = h;
+              }
+              const frames = d.querySelectorAll('iframe, frame');
+              for (let i = 0; i < frames.length; i++) {
+                try {
+                  const cw = (frames[i] as HTMLIFrameElement).contentWindow;
+                  if (cw) scanWin(cw, depth + 1);
+                } catch {
+                  // skip cross-origin
+                }
+              }
+            }
+          } catch {
+            // skip
           }
-        }
+        };
+
+        scanWin(frame.contentWindow, 0);
+
         if (jsonPayload) {
           extracting.value = false;
           handleExtractedHtml(jsonPayload, curUrl, title);
           return;
         }
-
-        // 2. Scan nested same-origin iframes (for classic 正方/强智/青果 portals that render timetable in an iframe)
-        let bestHtml = doc?.documentElement?.outerHTML || '';
-        if (doc) {
-          const childFrames = doc.querySelectorAll('iframe, frame');
-          for (let i = 0; i < childFrames.length; i++) {
-            try {
-              const cd =
-                (childFrames[i] as HTMLIFrameElement).contentDocument ||
-                (childFrames[i] as HTMLIFrameElement).contentWindow?.document;
-              const ch = cd?.documentElement?.outerHTML || '';
-              if (
-                /kbgrid_table_0|timetable_con|Table1|kbtable|kbcontent|TaskActivity|考试时间|考场教室|星期一|周一/i.test(
-                  ch
-                )
-              ) {
-                bestHtml = ch;
-                break;
-              }
-            } catch {
-              // ignore
-            }
-          }
-        }
-
         if (bestHtml) {
           extracting.value = false;
           handleExtractedHtml(bestHtml, curUrl, title);
@@ -525,10 +542,13 @@ async function applyRecognizedSchedule() {
 <style lang="scss" scoped>
 .browser-page {
   height: 100vh;
+  height: 100dvh;
   display: flex;
   flex-direction: column;
   background: #f5f5f7;
   color: #1d1d1f;
+  overflow: hidden;
+  padding-bottom: calc(136rpx + env(safe-area-inset-bottom));
 }
 
 .browser-bar {
@@ -678,15 +698,21 @@ async function applyRecognizedSchedule() {
   font-weight: 700;
 }
 
-/* ============ Floating Apple Action Dock ============ */
+/* ============ Floating Apple Action Dock (Pinned Fixed Always Visible!) ============ */
 .floating-dock {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 1500;
   display: flex;
   align-items: center;
   gap: 14rpx;
-  padding: 18rpx 24rpx 36rpx;
-  background: rgba(255, 255, 255, 0.94);
+  padding: 18rpx 24rpx calc(26rpx + env(safe-area-inset-bottom));
+  background: rgba(255, 255, 255, 0.96);
   backdrop-filter: blur(20px);
-  border-top: 1rpx solid rgba(0, 0, 0, 0.06);
+  border-top: 1rpx solid rgba(0, 0, 0, 0.08);
+  box-shadow: 0 -8rpx 24rpx rgba(0, 0, 0, 0.06);
 }
 
 .dock-btn {

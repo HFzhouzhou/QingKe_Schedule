@@ -33,6 +33,15 @@ interface SessionEntry {
 const sessionJars = new Map<string, SessionEntry>();
 const SESSION_TTL_MS = 45 * 60 * 1000;
 
+interface HandoffPayload {
+  content: string;
+  url: string;
+  title: string;
+  createdAt: number;
+}
+const handoffStore = new Map<string, HandoffPayload>();
+const HANDOFF_TTL_MS = 10 * 60 * 1000;
+
 function getOrCreateSession(sid?: string): { sid: string; entry: SessionEntry } {
   const now = Date.now();
   for (const [k, v] of sessionJars.entries()) {
@@ -256,19 +265,33 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
     }
   }
 
+  function notifyOuterApp(payload) {
+    try {
+      if (window.top && window.top !== window) {
+        window.top.postMessage(payload, '*');
+      } else if (window.parent && window.parent !== window) {
+        window.parent.postMessage(payload, '*');
+      }
+    } catch (e) {
+      try {
+        if (window.parent && window.parent !== window) {
+          window.parent.postMessage(payload, '*');
+        }
+      } catch (e2) {}
+    }
+  }
+
   function maybeCaptureScheduleJson(text, url) {
     if (!text || typeof text !== 'string' || text.length < 30 || text.length > 2000000) return;
     var t = text.trim();
     if (!(t.startsWith('{') || t.startsWith('['))) return;
     if (/"kbList"|"xskcb"|"cxxszhxqkb"|"selectCourseList"|"timeAndPlaceList"|"cxxsksap"|"kcmc"/.test(t)) {
       window.__QINGKE_CAPTURED_JSON__ = { content: t, url: String(url || ORIGINAL_URL), capturedAt: Date.now() };
-      try {
-        window.parent.postMessage({
-          type: 'QINGKE_JSON_CAPTURED',
-          url: ORIGINAL_URL,
-          title: document.title || ''
-        }, '*');
-      } catch (e) {}
+      notifyOuterApp({
+        type: 'QINGKE_JSON_CAPTURED',
+        url: ORIGINAL_URL,
+        title: document.title || ''
+      });
     }
   }
 
@@ -315,18 +338,36 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
     };
   }
 
-  // 3. Hook programmatic HTMLFormElement.prototype.submit() AND DOM submit events!
+  // 3. Hook programmatic HTMLFormElement.prototype.submit(), HTMLAnchorElement.prototype.click(), AND DOM events!
   var origFormSubmit = HTMLFormElement.prototype.submit;
   HTMLFormElement.prototype.submit = function() {
     try {
       var act = this.getAttribute('action') || ORIGINAL_URL;
       this.setAttribute('action', rewriteUrl(act));
-      if (this.getAttribute('target') === '_blank' || this.getAttribute('target') === '_top') {
-        this.removeAttribute('target');
+      var tgt = this.getAttribute('target');
+      if (tgt && (tgt === '_blank' || tgt === '_top' || tgt === '_parent')) {
+        this.setAttribute('target', '_self');
       }
     } catch (e) {}
     return origFormSubmit.call(this);
   };
+
+  if (typeof HTMLAnchorElement !== 'undefined' && HTMLAnchorElement.prototype && HTMLAnchorElement.prototype.click) {
+    var origAnchorClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function() {
+      try {
+        var h = this.getAttribute('href');
+        if (h && !h.startsWith('#') && !h.startsWith('javascript:')) {
+          this.setAttribute('href', rewriteUrl(h));
+        }
+        var tgt = this.getAttribute('target');
+        if (tgt && (tgt === '_blank' || tgt === '_top' || tgt === '_parent')) {
+          this.setAttribute('target', '_self');
+        }
+      } catch (e) {}
+      return origAnchorClick.call(this);
+    };
+  }
 
   document.addEventListener('submit', function(ev) {
     var form = ev.target;
@@ -334,13 +375,14 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
     try {
       var act = form.getAttribute('action') || ORIGINAL_URL;
       form.setAttribute('action', rewriteUrl(act));
-      if (form.getAttribute('target') === '_blank' || form.getAttribute('target') === '_top') {
-        form.removeAttribute('target');
+      var tgt = form.getAttribute('target');
+      if (tgt && (tgt === '_blank' || tgt === '_top' || tgt === '_parent')) {
+        form.setAttribute('target', '_self');
       }
     } catch (e) {}
   }, true);
 
-  // 4. Keep link clicks & window.open inside our portal viewport
+  // 4. Keep ALL link clicks & window.open inside our portal viewport (never pop out to orphan tab!)
   document.addEventListener('click', function(ev) {
     var el = ev.target;
     while (el && el.tagName !== 'A') el = el.parentElement;
@@ -351,13 +393,16 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
     if (rewritten && rewritten !== href) {
       el.setAttribute('href', rewritten);
     }
-    if (el.getAttribute('target') === '_blank' || el.getAttribute('target') === '_top') {
-      el.removeAttribute('target');
+    var tgt = el.getAttribute('target');
+    if (tgt && (tgt === '_blank' || tgt === '_top' || tgt === '_parent')) {
+      el.setAttribute('target', '_self');
+      ev.preventDefault();
+      window.location.href = rewritten || href;
     }
   }, true);
 
   window.open = function(url) {
-    if (url && typeof url === 'string') {
+    if (url && typeof url === 'string' && url.trim() && !url.startsWith('javascript:')) {
       window.location.href = rewriteUrl(url);
     }
     return window;
@@ -370,25 +415,118 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
     }
   });
 
-  // Notify parent app on load
+  // 6. ULTIMATE FAILSAFE: If a browser ever opens /p/:sid/... directly as a standalone top-level tab,
+  //    mount our Apple-blue floating "自适应识别当前页课表并应用" dock directly on the page!
+  function mountStandaloneFloatingDock() {
+    var isStandalone = false;
+    try { isStandalone = (window.self === window.top); } catch (e) { isStandalone = false; }
+    if (!isStandalone || !document.body || document.getElementById('qk-standalone-dock')) return;
+
+    var bar = document.createElement('div');
+    bar.id = 'qk-standalone-dock';
+    bar.setAttribute('style',
+      'position:fixed!important;left:12px!important;right:12px!important;bottom:16px!important;' +
+      'z-index:2147483647!important;display:flex!important;gap:10px!important;align-items:center!important;' +
+      'background:rgba(255,255,255,0.96)!important;backdrop-filter:blur(16px)!important;' +
+      'padding:10px 12px!important;border-radius:999px!important;box-shadow:0 10px 30px rgba(0,0,0,0.22)!important;' +
+      'font-family:-apple-system,BlinkMacSystemFont,"PingFang SC",sans-serif!important;'
+    );
+
+    var backBtn = document.createElement('button');
+    backBtn.type = 'button';
+    backBtn.textContent = '返回课表';
+    backBtn.setAttribute('style',
+      'border:none!important;background:#f5f5f7!important;color:#1d1d1f!important;font-size:13px!important;' +
+      'font-weight:600!important;padding:11px 14px!important;border-radius:999px!important;cursor:pointer!important;flex-shrink:0!important;'
+    );
+    backBtn.onclick = function() { window.location.href = '/'; };
+
+    var extractBtn = document.createElement('button');
+    extractBtn.type = 'button';
+    extractBtn.textContent = '✨ 自适应识别当前页（课表/考试）并应用';
+    extractBtn.setAttribute('style',
+      'flex:1!important;border:none!important;background:linear-gradient(135deg,#0071e3,#2997ff)!important;' +
+      'color:#ffffff!important;font-size:14px!important;font-weight:700!important;padding:12px 16px!important;' +
+      'border-radius:999px!important;cursor:pointer!important;box-shadow:0 6px 18px rgba(0,113,227,0.35)!important;'
+    );
+
+    extractBtn.onclick = function() {
+      extractBtn.textContent = '正在提取并识别...';
+      var content = '';
+      try {
+        if (window.__QINGKE_CAPTURED_JSON__ && window.__QINGKE_CAPTURED_JSON__.content) {
+          content = window.__QINGKE_CAPTURED_JSON__.content;
+        }
+      } catch (e) {}
+      if (!content) {
+        var bestHtml = document.documentElement ? document.documentElement.outerHTML : '';
+        function scan(w, d) {
+          if (d > 4) return;
+          try {
+            if (!content && w.__QINGKE_CAPTURED_JSON__ && w.__QINGKE_CAPTURED_JSON__.content) {
+              content = w.__QINGKE_CAPTURED_JSON__.content;
+              return;
+            }
+            var fs = w.document.querySelectorAll('iframe, frame');
+            for (var i = 0; i < fs.length; i++) {
+              try {
+                var cw = fs[i].contentWindow;
+                var cd = fs[i].contentDocument || (cw && cw.document);
+                if (cd && cd.documentElement) {
+                  var h = cd.documentElement.outerHTML;
+                  if (/kbgrid_table_0|timetable_con|Table1|kbtable|kbcontent|TaskActivity|考试时间|考场教室|星期一|周一/i.test(h)) {
+                    bestHtml = h;
+                  }
+                  scan(cw, d + 1);
+                }
+              } catch (e2) {}
+            }
+          } catch (e3) {}
+        }
+        scan(window, 0);
+        if (!content) content = bestHtml;
+      }
+
+      fetch('/api/portal/handoff', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ content: content, url: ORIGINAL_URL, title: document.title || '' })
+      })
+        .then(function(r) { return r.json(); })
+        .then(function(res) {
+          if (res && res.id) {
+            window.location.href = '/#/pages/webview-sync/index?handoff=' + encodeURIComponent(res.id) + '&url=' + encodeURIComponent(ORIGINAL_URL);
+          } else {
+            extractBtn.textContent = '提取失败，请重试';
+          }
+        })
+        .catch(function() {
+          extractBtn.textContent = '网络异常，请重试';
+        });
+    };
+
+    bar.appendChild(backBtn);
+    bar.appendChild(extractBtn);
+    document.body.appendChild(bar);
+  }
+
+  // Notify parent app on load & check standalone failsafe dock
   window.addEventListener('DOMContentLoaded', function() {
-    try {
-      window.parent.postMessage({
-        type: 'QINGKE_PAGE_LOADED',
-        url: ORIGINAL_URL,
-        sid: SID,
-        title: document.title || ''
-      }, '*');
-    } catch (e) {}
-  });
-  try {
-    window.parent.postMessage({
+    mountStandaloneFloatingDock();
+    notifyOuterApp({
       type: 'QINGKE_PAGE_LOADED',
       url: ORIGINAL_URL,
       sid: SID,
       title: document.title || ''
-    }, '*');
-  } catch (e) {}
+    });
+  });
+  window.addEventListener('load', mountStandaloneFloatingDock);
+  notifyOuterApp({
+    type: 'QINGKE_PAGE_LOADED',
+    url: ORIGINAL_URL,
+    sid: SID,
+    title: document.title || ''
+  });
 })();
 </script>`;
 }
@@ -442,8 +580,8 @@ function rewriteHtmlForPathProxy(html: string, finalUrl: string, sid: string): s
       /(\b(?:href|src|action)\s*=\s*)(["'])([^"']+)\2/gi,
       (_m, attrPrefix, quote, val) => `${attrPrefix}${quote}${rewriteAttrUrl(val)}${quote}`
     )
-    // Keep target=_top / _blank inside our viewport
-    .replace(/\btarget\s*=\s*(["'])(?:_top|_blank)\1/gi, 'target="_self"');
+    // Keep target=_top / _blank / _parent (quoted or unquoted) inside our viewport
+    .replace(/\btarget\s*=\s*(?:(["'])(?:_top|_blank|_parent)\1|(?:_top|_blank|_parent)\b)/gi, 'target="_self"');
 
   const injection = `${baseTag}\n${runtimeScript}`;
   if (/<head[^>]*>/i.test(out)) {
@@ -700,6 +838,32 @@ try {
     }
 
     return reply.header('Content-Type', 'text/html; charset=utf-8').send(html);
+  });
+
+  // === 1.5 Standalone Tab Handoff Bridge (failsafe if a portal page ever opens outside iframe) ===
+  app.post('/api/portal/handoff', async (req, reply) => {
+    const now = Date.now();
+    for (const [k, v] of handoffStore.entries()) {
+      if (now - v.createdAt > HANDOFF_TTL_MS) handoffStore.delete(k);
+    }
+    const body = (req.body || {}) as { content?: string; url?: string; title?: string };
+    if (!body.content) return reply.code(400).send({ error: '缺少提取内容' });
+    const id = `ho_${crypto.randomBytes(6).toString('hex')}`;
+    handoffStore.set(id, {
+      content: String(body.content),
+      url: String(body.url || ''),
+      title: String(body.title || ''),
+      createdAt: now,
+    });
+    return reply.send({ id });
+  });
+
+  app.get('/api/portal/handoff/:id', async (req, reply) => {
+    const { id } = req.params as { id: string };
+    const item = handoffStore.get(id);
+    if (!item) return reply.code(404).send({ error: '提取数据已过期' });
+    handoffStore.delete(id);
+    return reply.send(item);
   });
 
   // === 2. Entry point `/api/portal/browse?url=...` cleanly redirects into Path-Based Proxy `/p/:sid/:proto/:host/*` ===
