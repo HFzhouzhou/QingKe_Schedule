@@ -219,7 +219,7 @@ function extractMetaRefreshUrl(html: string, baseUrl: string): string | null {
  *  - `window.open()` navigates cleanly inside the same iframe
  *  - Automatically captures official schedule & exam JSON API responses for 1-click recognition!
  */
-function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
+export function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
   const parsed = new URL(originalUrl);
   const proto = parsed.protocol.replace(':', '');
   const host = parsed.host;
@@ -524,11 +524,11 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
         if (!h) return 0;
         var s = 0;
         if (/kbgrid_table_0|timetable_con/i.test(h)) s += 95;
-        if (/new\s+TaskActivity\s*\(/i.test(h)) s += 100;
+        if (/new\\s+TaskActivity\\s*\\(/i.test(h)) s += 100;
         if (/id=["']Table1["']/i.test(h)) s += 95;
         if (/kbcontent|kbtable/i.test(h)) s += 95;
         if (/考试时间|考场教室|座位号|期末考试/.test(h) && /<table/i.test(h)) s += 85;
-        if (/<table[\s\S]*(?:星期一|周一)/i.test(h)) s += 60;
+        if (/<table[\\s\\S]*(?:星期一|周一)/i.test(h)) s += 60;
         return s;
       }
 
@@ -593,9 +593,12 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
     bar.appendChild(backBtn);
     bar.appendChild(extractBtn);
     document.body.appendChild(bar);
+    try {
+      document.body.style.paddingBottom = '92px';
+    } catch (e) {}
   }
 
-  // Notify parent app on load & check standalone failsafe dock
+  // Notify parent app on load & enforce standalone failsafe dock (with watchdog!)
   window.addEventListener('DOMContentLoaded', function() {
     mountStandaloneFloatingDock();
     notifyOuterApp({
@@ -606,6 +609,7 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
     });
   });
   window.addEventListener('load', mountStandaloneFloatingDock);
+  setInterval(mountStandaloneFloatingDock, 1000);
   notifyOuterApp({
     type: 'QINGKE_PAGE_LOADED',
     url: ORIGINAL_URL,
@@ -616,7 +620,7 @@ function buildPortalRuntimeScript(originalUrl: string, sid: string): string {
 </script>`;
 }
 
-function rewriteHtmlForPathProxy(html: string, finalUrl: string, sid: string): string {
+export function rewriteHtmlForPathProxy(html: string, finalUrl: string, sid: string): string {
   const parsed = new URL(finalUrl);
   const proto = parsed.protocol.replace(':', '');
   const host = parsed.host;

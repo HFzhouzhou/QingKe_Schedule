@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import type { FastifyInstance } from 'fastify';
 import { buildServer } from '../src/app.js';
 import { parsePdfTextItems } from '../src/pdf-parser.js';
+import { rewriteHtmlForPathProxy } from '../src/portal-browser.js';
 
 describe('@qingke/server - Multi-Platform Cloud Sync API', () => {
   let app: FastifyInstance;
@@ -301,5 +302,20 @@ describe('@qingke/server - Multi-Platform Cloud Sync API', () => {
     assert.equal(handoffData.sid, 's_test1234');
     assert.equal(handoffData.jsonCandidates.length, 1);
     assert.ok(handoffData.jsonCandidates[0].includes('大学英语(二)'));
+  });
+
+  it('injects syntactically valid portal runtime JS with properly escaped regexes and floating dock', () => {
+    const rewritten = rewriteHtmlForPathProxy(
+      '<!DOCTYPE html><html><head><title>学生课表查询</title></head><body><table id="kbgrid_table_0"></table></body></html>',
+      'https://jwxt.gxufl.com/kbcx/xskbcx_cxXskbcxIndex.html?gnmkdm=N2151&layout=default',
+      's_syntaxtest1'
+    );
+    const match = rewritten.match(/<script data-qingke="runtime">([\s\S]*?)<\/script>/);
+    assert.ok(match && match[1], 'Runtime script block must be injected into proxied HTML');
+    // Must parse as valid JavaScript with zero SyntaxErrors!
+    assert.doesNotThrow(() => new Function(match[1]));
+    assert.ok(match[1].includes('mountStandaloneFloatingDock'));
+    assert.ok(match[1].includes('countScheduleJsonItems'));
+    assert.ok(match[1].includes('/new\\s+TaskActivity\\s*\\(/i'));
   });
 });
